@@ -24,7 +24,7 @@ if [ "$1" = off ]; then
     systemctl disable --now cardkvm-net
     [ $RO = 1 ] && ro
     systemctl restart kvmd
-    echo "Done: PiKVM uses its own keyboard/mouse again (CardKVM bridge off)"
+    echo "Done: PiKVM uses its own keyboard/mouse again (Cardputer-KVM bridge off)"
     for b in /etc/kvmd/override.yaml.before-cardkvm /etc/kvmd/override.yaml.prima-di-cardkvm; do
         [ -f $b ] && echo "Note: your previous hid section is in $b"
     done

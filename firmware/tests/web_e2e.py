@@ -341,7 +341,7 @@ with sync_playwright() as p:
         with pg2.expect_download() as d:
             pg2.click('#bSave')
         path = d.value.path(); saved = open(path, encoding='utf-8').read()
-        chk('downloaded page has the Cardputer IP inside', f"const BAKED_HOST = '{LAN_IP}'" in saved and d.value.suggested_filename == f'CardKVM-{LAN_IP}.html')
+        chk('downloaded page has the Cardputer IP inside', f"const BAKED_HOST = '{LAN_IP}'" in saved and d.value.suggested_filename == f'Cardputer-KVM-{LAN_IP}.html')
         # opens the saved page as a file: it must connect by itself and show the video
         fpath = '/tmp/cardkvm-saved.html'; open(fpath, 'w', encoding='utf-8').write(saved)
         pg3 = ctx.new_page(); errs3 = []

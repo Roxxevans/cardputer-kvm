@@ -1,4 +1,4 @@
-// CardKVM - PiKVM "serial HID" protocol (the same as the official Pico HID)
+// Cardputer-KVM - PiKVM "serial HID" protocol (the same as the official Pico HID)
 // Pure logic, no Arduino: it can be tested on a PC.
 #pragma once
 #include <stdint.h>

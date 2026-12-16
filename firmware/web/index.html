@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>CardKVM</title>
+<title>Cardputer-KVM</title>
 <style>
   :root { --bg:#111317; --panel:#1c1f25; --line:#2b2f37; --text:#e8e9ec; --dim:#8b909a; --acc:#3fc1c9; --ok:#4cc38a; --err:#e5604f; }
   * { box-sizing:border-box; }
@@ -70,7 +70,7 @@
 </head>
 <body>
 <header>
-  <b>CardKVM</b>
+  <b>Cardputer-KVM</b>
   <div class="st">
     <span><span id="dWs" class="dot"></span><span class="lbl" id="linkLbl">Cardputer</span></span>
     <span><span id="dPc" class="dot"></span>PC</span>
@@ -729,7 +729,7 @@ $('bSave').onclick = async () => {
   const html = (await (await fetch(location.href)).text()).replace("const BAKED_HOST = ''", "const BAKED_HOST = '" + location.hostname + "'");
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
-  a.download = 'CardKVM-' + location.hostname + '.html'; a.click();
+  a.download = 'Cardputer-KVM-' + location.hostname + '.html'; a.click();
 };
 
 // ---------- typing text ----------

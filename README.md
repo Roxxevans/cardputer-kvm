@@ -1,11 +1,11 @@
-# CardKVM
+# Cardputer-KVM
 
 Turn an **M5Stack Cardputer ADV** into a pocket KVM: keyboard and mouse of a PC, BIOS included.
 
 - **On its own:** plug the Cardputer into the PC to rescue and an HDMI-USB dongle into your laptop, open the Cardputer's web page and you have video, keyboard and mouse. No Raspberry Pi, no network other than the Cardputer's own hotspot.
 - **With an old Raspberry Pi (2/3):** it becomes a wireless PiKVM. The Cardputer replaces PiKVM's wired *Pico HID*, so the Pi can sit anywhere in WiFi range, and you get a preview of the PC screen on the Cardputer itself.
 
-It is not meant to compete with ready-made IP-KVMs (JetKVM, NanoKVM, GL.iNet Comet…): those have H.264, virtual media and power control. CardKVM is for people who already have a Cardputer, and maybe a Pi in a drawer.
+It is not meant to compete with ready-made IP-KVMs (JetKVM, NanoKVM, GL.iNet Comet…): those have H.264, virtual media and power control. Cardputer-KVM is for people who already have a Cardputer, and maybe a Pi in a drawer.
 
 The Cardputer plugs into the target PC over USB-C and appears as a normal USB keyboard and mouse. That includes a boot keyboard, so it works in the BIOS. It can be controlled in two ways:
 
@@ -14,7 +14,9 @@ The Cardputer plugs into the target PC over USB-C and appears as a normal USB ke
 
 It can also act as a **Bluetooth keyboard and mouse** for the target instead of USB.
 
-> **Version 1.0.0.** In daily use with PiKVM over WiFi and with the web page. Bluetooth output to the
+> On the devices it uses the short name **CardKVM** (hotspot and Bluetooth `CardKVM-XXXX`, `cardkvm.local`, the `cardkvm-*` commands on the Pi).
+>
+> **Version 1.0.1.** In daily use with PiKVM over WiFi and with the web page. Bluetooth output to the
 > target and a few recent web features are tested in an automated browser harness but not yet on
 > real hardware. Requires an ESP32-S3 with native USB; tested on the Cardputer ADV only.
 
@@ -113,10 +115,10 @@ You do not need PiKVM. If the dongle is plugged into the computer you are lookin
 ## Quick start
 
 ### 1. Flash the Cardputer
-- **With [Launcher](https://github.com/bmorcelli/Launcher):** copy `CardKVM-launcher.bin` (from the releases, or from your own build) to the SD card and start it.
+- **With [Launcher](https://github.com/bmorcelli/Launcher):** copy `Cardputer-KVM-launcher.bin` (from the releases, or from your own build) to the SD card and start it.
 - **With esptool:**
   ```
-  esptool.py --chip esp32s3 write_flash 0x0 CardKVM-launcher.bin
+  esptool.py --chip esp32s3 write_flash 0x0 Cardputer-KVM-launcher.bin
   ```
 
 It always starts with its own hotspot (`CardKVM-XXXX`, password on the screen). An existing WiFi network can be joined from *Menu → Network* or from the web page, until the next restart.
@@ -180,7 +182,7 @@ PlatformIO with `espressif32@6.10.0` (Arduino-ESP32 2.0.17); library versions ar
 cd firmware && pio run
 ```
 
-The build embeds `web/index.html` into the firmware (`tools/pre_build.py`) and writes `.pio/build/cardputer/CardKVM-launcher.bin` (`tools/post_merge.py`).
+The build embeds `web/index.html` into the firmware (`tools/pre_build.py`) and writes `.pio/build/cardputer/Cardputer-KVM-launcher.bin` (`tools/post_merge.py`).
 
 Notes:
 - TinyUSB is used with a custom HID class driver (`src/hidusb.cpp`), because Arduino's prebuilt TinyUSB only has one HID interface.
@@ -236,17 +238,17 @@ sudo python3 tests/dhcp_test.py            # DHCP server: packets (scapy) + real
 - [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino).
 - [Launcher](https://github.com/bmorcelli/Launcher).
 
-CardKVM is released under the **GNU GPL v3.0** (see `LICENSE`).
+Cardputer-KVM is released under the **GNU GPL v3.0** (see `LICENSE`).
 
 ---
 
 ## In italiano
 
-CardKVM trasforma il **Cardputer ADV** in un KVM tascabile: tastiera e mouse di un PC, BIOS compreso.
+Cardputer-KVM trasforma il **Cardputer ADV** in un KVM tascabile: tastiera e mouse di un PC, BIOS compreso.
 - **Da solo:** il Cardputer nel PC da sistemare, il dongle HDMI-USB nel tuo portatile, e dalla sua pagina web hai video, tastiera e mouse. Niente Raspberry Pi.
 - **Con un vecchio Raspberry Pi (2/3):** diventa un PiKVM senza fili, al posto del Pico HID collegato con i cavetti, e in più vedi l'anteprima del PC sullo schermo del Cardputer.
 
-Non vuole fare concorrenza ai KVM già pronti (JetKVM, NanoKVM, GL.iNet Comet…), che hanno H.264, ISO virtuali e accensione del PC: è per chi ha già un Cardputer, e magari un Pi nel cassetto. Versione 1.0.0.
+Non vuole fare concorrenza ai KVM già pronti (JetKVM, NanoKVM, GL.iNet Comet…), che hanno H.264, ISO virtuali e accensione del PC: è per chi ha già un Cardputer, e magari un Pi nel cassetto. Versione 1.0.1. Sui dispositivi usa il nome corto CardKVM (hotspot `CardKVM-XXXX`, comandi `cardkvm-*` sul Pi).
 
 Si collega al PC in USB-C, oppure in Bluetooth. Riceve i comandi da due parti:
 - **PiKVM**, via WiFi (i due restano separati). Il Cardputer emula il "Pico HID" ufficiale, quindi PiKVM non va modificato.
@@ -257,7 +259,7 @@ Sullo schermo del Cardputer c'è anche l'**anteprima dello schermo del PC** (Men
 I menu del Cardputer, la pagina web e i messaggi sono in inglese; qui sotto i nomi dei menu sono scritti come appaiono.
 
 **Per iniziare**
-1. Carica `CardKVM-launcher.bin` col Launcher.
+1. Carica `Cardputer-KVM-launcher.bin` col Launcher.
 2. Il Cardputer parte sempre con il suo hotspot `CardKVM-XXXX` (192.168.4.1). Da Menu → Network → Invio: WiFi esistente (temporanea), dispositivi collegati, riserve DHCP (l'IP del Pi si riserva da solo) e numero di posti.
 3. Apri `http://<IP del Cardputer>` in Chrome e inserisci il PIN che trovi in Menu → Web page.
 

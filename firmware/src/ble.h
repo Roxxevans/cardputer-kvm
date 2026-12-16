@@ -1,4 +1,4 @@
-// CardKVM - Bluetooth Low Energy (NimBLE)
+// Cardputer-KVM - Bluetooth Low Energy (NimBLE)
 //  Bluetooth keyboard + mouse to the PC (when the output is set to "Bluetooth")
 #pragma once
 #include <stdint.h>

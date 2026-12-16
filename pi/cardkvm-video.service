@@ -1,5 +1,5 @@
 [Unit]
-Description=CardKVM: PiKVM video, preview and terminal for the Cardputer (port 8099)
+Description=Cardputer-KVM: PiKVM video, preview and terminal for the Cardputer (port 8099)
 After=kvmd.service
 
 [Service]

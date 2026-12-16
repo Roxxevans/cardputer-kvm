@@ -1,5 +1,5 @@
 [Unit]
-Description=CardKVM over WiFi: virtual serial /dev/kvmd-hid-net linked to the Cardputer
+Description=Cardputer-KVM over WiFi: virtual serial /dev/kvmd-hid-net linked to the Cardputer
 After=network-online.target
 Wants=network-online.target
 Before=kvmd.service

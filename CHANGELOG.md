@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1 (2026-12-16)
+
+- Project renamed **Cardputer-KVM** ("CardKVM" was too easy to confuse in searches). Device names stay `CardKVM-XXXX` and the Pi commands stay `cardkvm-*`, so existing setups keep working: only the Cardputer firmware needs updating.
+- USB device name "Cardputer-KVM HID"; firmware version shown in Menu → Power.
+
 ## 1.0.0 (2026-12-16)
 
 First public release.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# CardKVM - PiKVM video for the Cardputer web page (standard library only)
+# Cardputer-KVM - PiKVM video for the Cardputer web page (standard library only)
 #
 # Relays ustreamer's MJPEG stream (PiKVM's video program, socket /run/kvmd/ustreamer.sock)
 # on http://<Pi IP>:8099/stream?t=<code>   and   /snapshot?t=<code>

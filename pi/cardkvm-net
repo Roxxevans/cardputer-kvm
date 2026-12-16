@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# CardKVM - WiFi bridge for PiKVM (standard library only, nothing to install)
+# Cardputer-KVM - WiFi bridge for PiKVM (standard library only, nothing to install)
 #
 # Creates the virtual serial device /dev/kvmd-hid-net and links it to the Cardputer's TCP port 5005.
 # kvmd uses it as if it were the cable. If the Cardputer goes away the program exits,

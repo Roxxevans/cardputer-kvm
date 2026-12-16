@@ -1,4 +1,4 @@
-// CardKVM - custom HID class driver for TinyUSB 0.16 inside Arduino-ESP32 2.x.
+// Cardputer-KVM - custom HID class driver for TinyUSB 0.16 inside Arduino-ESP32 2.x.
 // Arduino's TinyUSB is built with a single HID interface, but BIOSes want a standalone
 // "boot" keyboard: this driver handles three independent HID interfaces, with the same
 // descriptors as PiKVM's Pico HID.

@@ -1,4 +1,4 @@
-// CardKVM - the M5Stack Cardputer ADV as a USB (or Bluetooth) keyboard + mouse for a KVM.
+// Cardputer-KVM - the M5Stack Cardputer ADV as a USB (or Bluetooth) keyboard + mouse for a KVM.
 //
 // Inputs, all active at the same time:
 //   1) PiKVM over WiFi: TCP port 5005, speaking kvmd's "serial HID" protocol (Pico HID). On the Pi,
@@ -30,7 +30,9 @@
 #include <WebSocketsServer.h>
 #include "webpage.h"
 
-#define CARDKVM_VERSION "1.0.0"
+#define CARDKVM_VERSION "1.0.1"
+// Short device names (hotspot, Bluetooth, mDNS cardkvm.local) stay "CardKVM-XXXX": they fit the
+// screen and keep working with Pis already set up for the hotspot
 #include "smooth.h"
 #include "ble.h"
 #include "dhcpcore.h"
@@ -1061,7 +1063,7 @@ static void drawHome(bool force = false) {
     if (scrState == 2 && !force) return;     // screen off: nothing to draw (redrawn on wake-up)
     uint32_t now = millis();
     g_sig = rightTag();
-    header("CardKVM " CARDKVM_VERSION, g_sig);
+    header("Cardputer-KVM", g_sig);
     int y = 25;
     // PC
     if (outBt) {
@@ -1639,7 +1641,7 @@ static void waitKeysUp() {
 
 static void previewScreen() {
     if (!piVideoTok.length()) {
-        message("Preview", "Needs the Pi connected", "over WiFi (CardKVM package)", COL_WARN);
+        message("Preview", "Needs the Pi connected", "over WiFi (Pi package)", COL_WARN);
         waitKey();
         return;
     }
@@ -1788,6 +1790,7 @@ static void powerMenu() {
             "Screen off after: " + secText(offSec),
             String("Pi off at ") + PI_LOW_PCT + "% battery: " + (piLowOff ? "on" : "off"),
             "Battery: " + (batPct >= 0 ? String(batPct) + "%" : String("?")) + (piOffSent ? "  (Pi shut down)" : ""),
+            "Cardputer-KVM " CARDKVM_VERSION,
             "Memory: " + String(ESP.getFreeHeap() / 1024) + " KB free, block " + String(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024) +
                 " KB, min " + String(ESP.getMinFreeHeap() / 1024) + " KB",
         };
@@ -1851,7 +1854,7 @@ void setup() {
     kvm.sendRel = outRel;
 
     hidUsbBegin();
-    USB.productName("CardKVM HID");
+    USB.productName("Cardputer-KVM HID");
     USB.manufacturerName("M5Stack");
     USB.begin();
 

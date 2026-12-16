@@ -1,5 +1,5 @@
 #!/bin/bash
-# CardKVM - Raspberry Pi side (PiKVM)
+# Cardputer-KVM - Raspberry Pi side (PiKVM)
 #   sudo ./install.sh 192.168.4.1                      (Pi already on the Cardputer's network)
 #   sudo ./install.sh 192.168.4.1 CardKVM-AB12 password (also connects the Pi's WiFi)
 set -e

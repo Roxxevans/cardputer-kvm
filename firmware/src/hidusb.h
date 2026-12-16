@@ -1,4 +1,4 @@
-// CardKVM - three separate USB HID interfaces (boot keyboard, absolute mouse, boot relative mouse)
+// Cardputer-KVM - three separate USB HID interfaces (boot keyboard, absolute mouse, boot relative mouse)
 #pragma once
 #include <stdint.h>
 enum { HID_KBD = 0, HID_ABS = 1, HID_REL = 2 };

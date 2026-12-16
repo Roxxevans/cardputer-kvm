@@ -1,4 +1,4 @@
-// CardKVM - smooth mouse for commands from the web page / Bluetooth.
+// Cardputer-KVM - smooth mouse for commands from the web page / Bluetooth.
 // Moves arrive in chunks (~60 per second, sometimes bunched up by WiFi): here they are spread
 // into small steps at 1000 Hz, like a real mouse. Pure logic, testable on a PC.
 #pragma once
