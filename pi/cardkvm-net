@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+# CardKVM - WiFi bridge for PiKVM (standard library only, nothing to install)
+#
+# Creates the virtual serial device /dev/kvmd-hid-net and links it to the Cardputer's TCP port 5005.
+# kvmd uses it as if it were the cable. If the Cardputer goes away the program exits,
+# the device disappears and systemd restarts it after 2 seconds.
+#
+# Configuration: /etc/kvmd/cardkvm-net.env  (CARDKVM_HOST, CARDKVM_PORT)
+#
+# Home WiFi (v5.7): when the Cardputer joins an existing WiFi network it sends here
+#   CARDKVM-WIFI <name in hex> <password in hex> <its new IP> <key>
+# The Pi uses it IN MEMORY ONLY (/run, gone after a reboot): wpa_supplicant restarts with a
+# temporary configuration holding the home network (preferred) and the Cardputer's hotspot,
+# then the bridge reconnects to the new IP, presenting the key.
+# It goes back to the hotspot when the Cardputer asks (CARDKVM-WIFI-OFF), when the Pi
+# restarts, or by itself if the Cardputer does not answer for 30 s and its hotspot is around again
+# (e.g. the Cardputer restarted).
+#
+# CARDKVM-POWEROFF: the Cardputer (powering the Pi from its Grove port) is about to run out of
+# battery: the Pi shuts down cleanly.
+
+import errno
+import grp
+import hashlib
+import json
+import os
+import pty
+import re
+import select
+import signal
+import socket
+import subprocess
+import sys
+import time
+import tty
+
+LINK = os.environ.get("CARDKVM_LINK", "/dev/kvmd-hid-net")
+HOST = os.environ.get("CARDKVM_HOST", "192.168.4.1")
+PORT = int(os.environ.get("CARDKVM_PORT", "5005"))
+TCP_USER_TIMEOUT = getattr(socket, "TCP_USER_TIMEOUT", 18)
+
+RUN = os.environ.get("CARDKVM_RUN", "/run/cardkvm")
+STATE = os.path.join(RUN, "home.json")
+FAIL_SINCE = os.path.join(RUN, "fail_since")
+ATTEMPT = os.path.join(RUN, "attempt")
+WPA_IF = os.environ.get("CARDKVM_WIFI_IF", "wlan0")
+WPA_UNIT = f"wpa_supplicant@{WPA_IF}.service"
+WPA_CONF = os.environ.get("CARDKVM_WPA_CONF", f"/etc/wpa_supplicant/wpa_supplicant-{WPA_IF}.conf")
+WPA_TMP = os.path.join(RUN, f"wpa_supplicant-{WPA_IF}.conf")
+WPA_CTRL = os.path.join(RUN, "wpa")
+DROPIN_DIR = os.environ.get("CARDKVM_DROPIN_DIR", f"/run/systemd/system/{WPA_UNIT}.d")
+DROPIN = os.path.join(DROPIN_DIR, "cardkvm.conf")
+BACK_AFTER = 30      # seconds without the Cardputer on the home network before looking for its hotspot
+BACK_ANYWAY = 180    # ... and after these, back to the normal configuration anyway
+
+RESP_MAGIC = 0x34    # Cardputer responses to PiKVM: 8 bytes starting with 0x34
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def sh(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as e:
+        return subprocess.CompletedProcess(cmd, 1, "", str(e))
+
+
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def write(path, text, mode=0o600):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.rename(tmp, path)
+
+
+def unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def load_state():
+    try:
+        return json.loads(read(STATE)) or None
+    except ValueError:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# home WiFi, in memory only
+# ---------------------------------------------------------------------------
+def network_blocks(conf):
+    """The network={...} blocks of the normal configuration (the Cardputer's hotspot)."""
+    return re.findall(r"network\s*=\s*\{.*?\n\s*\}", conf, re.S)
+
+
+def with_priority(block, prio):
+    block = re.sub(r"\n\s*priority\s*=\s*\d+", "", block)
+    return block.replace("{", "{\n\tpriority=%d" % prio, 1)
+
+
+def hotspot_ssid(conf):
+    m = re.search(r'ssid\s*=\s*"([^"]*)"', conf)
+    return m.group(1) if m else ""
+
+
+def apply_home(ssid, password, card_ip, key):
+    if sh("systemctl", "is-active", WPA_UNIT).stdout.strip() != "active":
+        return "wpa_supplicant@" + WPA_IF + " is not active"
+    conf = read(WPA_CONF)
+    blocks = network_blocks(conf)
+    if not blocks:
+        return "the Pi's WiFi configuration was not found"
+    if len(password) == 0:
+        home = "network={\n\tssid=%s\n\tkey_mgmt=NONE\n\tpriority=10\n}" % ssid.hex()
+    else:
+        if not 8 <= len(password) <= 63:
+            return "invalid WiFi password"
+        psk = hashlib.pbkdf2_hmac("sha1", password, ssid, 4096, 32).hex()
+        home = "network={\n\tssid=%s\n\tpsk=%s\n\tpriority=10\n}" % (ssid.hex(), psk)
+    text = "ctrl_interface=%s\nupdate_config=0\n\n%s\n\n%s\n" % (
+        WPA_CTRL, home, "\n\n".join(with_priority(b, 5) for b in blocks))
+    write(WPA_TMP, text)
+    write(DROPIN, "[Service]\nExecStart=\nExecStart=/usr/bin/wpa_supplicant -c%s -i%s\n" % (WPA_TMP, WPA_IF), 0o644)
+    write(STATE, json.dumps({"ip": card_ip, "key": key, "ssid": ssid.decode("utf-8", "replace"),
+                             "hotspot": hotspot_ssid(conf)}))
+    unlink(FAIL_SINCE)
+    return ""
+
+
+def restart_wifi():
+    sh("systemctl", "daemon-reload")
+    sh("systemctl", "restart", WPA_UNIT)
+
+
+def back_to_hotspot(why):
+    log(f"Back to the Cardputer's hotspot ({why})")
+    for p in (DROPIN, WPA_TMP, STATE, FAIL_SINCE, ATTEMPT):
+        unlink(p)
+    restart_wifi()
+
+
+def hotspot_visible(name):
+    ctl = ("wpa_cli", "-p", WPA_CTRL, "-i", WPA_IF)
+    if sh(*ctl, "scan").returncode != 0:
+        return False
+    time.sleep(4)
+    out = sh(*ctl, "scan_results").stdout
+    return any(line.split("\t")[-1] == name for line in out.splitlines()[1:])
+
+
+def check_way_back(state):
+    """The Cardputer does not answer on the home network: if its hotspot is around, go back there."""
+    now = time.time()
+    try:
+        since = float(read(FAIL_SINCE) or "x")
+    except ValueError:
+        since = now
+        write(FAIL_SINCE, str(now))
+    gone = now - since
+    if gone >= BACK_ANYWAY:
+        back_to_hotspot("the Cardputer left the home network")
+    elif gone >= BACK_AFTER and state.get("hotspot") and hotspot_visible(state["hotspot"]):
+        back_to_hotspot("the Cardputer's hotspot is back")
+
+
+# ---------------------------------------------------------------------------
+# link to the Cardputer
+# ---------------------------------------------------------------------------
+def remove_link(target=None):
+    try:
+        if os.path.islink(LINK) and (target is None or os.readlink(LINK) == target):
+            os.unlink(LINK)
+    except OSError:
+        pass
+
+
+def connect(host):
+    s = socket.create_connection((host, PORT), timeout=5)
+    s.settimeout(None)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    for opt, val in (("TCP_KEEPIDLE", 5), ("TCP_KEEPINTVL", 2), ("TCP_KEEPCNT", 3)):
+        if hasattr(socket, opt):
+            s.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
+    # if the Cardputer does not acknowledge data within 6 s the connection is closed
+    s.setsockopt(socket.IPPROTO_TCP, TCP_USER_TIMEOUT, 6000)
+    return s
+
+
+def make_pty():
+    master, slave = pty.openpty()
+    tty.setraw(slave)
+    name = os.ttyname(slave)
+    try:
+        os.chown(name, -1, grp.getgrnam("kvmd").gr_gid)
+    except KeyError:
+        pass
+    os.chmod(name, 0o660)
+    os.set_blocking(master, False)
+    tmp = LINK + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    os.symlink(name, tmp)
+    os.rename(tmp, LINK)
+    # keep the "slave" side open too: kvmd can close and reopen
+    # the serial device without the bridge noticing
+    return master, slave, name
+
+
+class Bridge:
+    def __init__(self, sock, master):
+        self.sock = sock
+        self.master = master
+        self.inbuf = b""
+        self.to_card = 0          # bytes sent to the Cardputer: lines only go out between two commands
+        self.pending = []         # lines to send to the Cardputer
+        self.after = None         # what to do once the lines are sent
+
+    def to_pty(self, data):
+        try:
+            os.write(self.master, data)
+        except BlockingIOError:
+            pass  # nobody is reading: drop
+
+    def from_card(self, data):
+        self.inbuf += data
+        while self.inbuf:
+            b = self.inbuf[0]
+            if b == RESP_MAGIC:
+                if len(self.inbuf) < 8:
+                    return
+                self.to_pty(self.inbuf[:8])
+                self.inbuf = self.inbuf[8:]
+            elif b == ord("C"):
+                nl = self.inbuf.find(b"\n")
+                if nl < 0:
+                    if len(self.inbuf) > 512:
+                        self.inbuf = b""
+                    return
+                self.line(self.inbuf[:nl].decode("ascii", "replace").strip())
+                self.inbuf = self.inbuf[nl + 1:]
+            else:
+                self.to_pty(self.inbuf[:1])
+                self.inbuf = self.inbuf[1:]
+
+    def line(self, text):
+        parts = text.split()
+        if parts[:1] == ["CARDKVM-WIFI"] and len(parts) in (4, 5):
+            try:
+                ssid = bytes.fromhex(parts[1])
+                pwd = bytes.fromhex(parts[2]) if len(parts) == 5 else b""
+                ip, key = parts[-2], parts[-1]
+                socket.inet_aton(ip)
+            except ValueError:
+                self.pending.append("CARDKVM-WIFI-FAIL data")
+                return
+            except OSError:
+                self.pending.append("CARDKVM-WIFI-FAIL ip")
+                return
+            err = apply_home(ssid, pwd, ip, key)
+            if err:
+                log(f"Home WiFi: {err}")
+                self.pending.append("CARDKVM-WIFI-FAIL " + err.replace(" ", "_"))
+            else:
+                log(f"Home WiFi {ssid.decode('utf-8', 'replace')!r}: the Cardputer will be at {ip}")
+                self.pending.append("CARDKVM-WIFI-OK")
+                self.after = restart_wifi
+        elif parts[:1] == ["CARDKVM-WIFI-OFF"]:
+            self.after = lambda: back_to_hotspot("asked by the Cardputer")
+        elif parts[:1] == ["CARDKVM-POWEROFF"]:
+            # Cardputer battery almost empty and no USB power: shut down cleanly before power goes
+            log("Cardputer battery low: shutting down the Pi")
+            self.after = lambda: sh("systemctl", "poweroff")
+
+    def flush(self):
+        """Lines to the Cardputer only between commands (PiKVM commands are 8 bytes long)."""
+        if self.pending and self.to_card % 8 == 0:
+            self.sock.sendall("".join(l + "\n" for l in self.pending).encode())
+            self.pending = []
+        if self.after and not self.pending:
+            fn, self.after = self.after, None
+            time.sleep(0.5)     # let the confirmation arrive before WiFi restarts
+            fn()
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    remove_link()
+    state = load_state()
+    host = HOST
+    if state:
+        # on the home network; now and then try the hotspot too (in case the Pi stayed there)
+        try:
+            n = int(read(ATTEMPT) or "0")
+        except ValueError:
+            n = 0
+        write(ATTEMPT, str(n + 1))
+        host = HOST if n % 3 == 2 else state["ip"]
+    try:
+        sock = connect(host)
+    except OSError as e:
+        log(f"Cardputer {host}:{PORT} unreachable ({e}), retrying")
+        if state:
+            check_way_back(state)
+        return 1
+    unlink(FAIL_SINCE)
+    try:
+        if state:
+            sock.sendall(f"CARDKVM-KEY {state['key']}\n".encode())
+        # the video code (if any): the Cardputer passes it to its page after the PIN
+        tok = os.environ.get("CARDKVM_VIDEO_TOKEN", "")
+        if tok:
+            sock.sendall(f"CARDKVM-VIDEO {tok} {os.environ.get('CARDKVM_VIDEO_PORT', '8099')}\n".encode())
+    except OSError as e:
+        log(f"Connection lost: {e}")
+        return 1
+    master, slave, name = make_pty()
+    br = Bridge(sock, master)
+    log(f"Connected to {host}:{PORT}, serial {LINK} -> {name}")
+    try:
+        while True:
+            r, _, _ = select.select([master, sock], [], [], 1)
+            if sock in r:
+                data = sock.recv(4096)
+                if not data:
+                    log("The Cardputer closed the connection")
+                    return 1
+                br.from_card(data)
+            if master in r:
+                try:
+                    data = os.read(master, 4096)
+                except OSError as e:
+                    if e.errno in (errno.EAGAIN, errno.EIO):
+                        data = b""
+                    else:
+                        raise
+                if data:
+                    sock.sendall(data)
+                    br.to_card += len(data)
+            br.flush()
+    except OSError as e:
+        log(f"Connection lost: {e}")
+        return 1
+    finally:
+        remove_link(name)
+        for fd in (master, slave):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        sock.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

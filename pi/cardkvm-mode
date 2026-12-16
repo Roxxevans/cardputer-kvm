@@ -1,0 +1,46 @@
+#!/bin/bash
+# cardkvm-mode wifi|off|status  -  wifi: PiKVM sends keyboard and mouse to the Cardputer (cardkvm-net bridge)
+#                                off:  PiKVM goes back to its own configuration (to reuse the Pi)
+#                                status: what is configured and running
+set -e
+F=/etc/kvmd/override.d/90-cardkvm.yaml
+case "$1" in
+  wifi) DEV=/dev/kvmd-hid-net ;;
+  off) ;;
+  status|stato|"")
+    echo "HID device:    $(grep -o 'device: .*' $F 2>/dev/null || echo 'not configured')"
+    echo "WiFi bridge:   $(systemctl is-active cardkvm-net) ($(grep CARDKVM_HOST /etc/kvmd/cardkvm-net.env 2>/dev/null))"
+    echo "Page video:    $(systemctl is-active cardkvm-video)  code: $(sed -n 's/^CARDKVM_VIDEO_TOKEN=//p' /etc/kvmd/cardkvm-video.env 2>/dev/null)"
+    for ip in $(hostname -I 2>/dev/null); do echo "               http://$ip:8099/stream"; done
+    echo "WiFi power save: $(iw dev wlan0 get power_save 2>/dev/null || echo 'iw command not found')"
+    exit 0 ;;
+  *) echo "usage: cardkvm-mode wifi|off|status"; exit 1 ;;
+esac
+[ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
+RO=0; touch /etc/.cardkvm-rw 2>/dev/null && rm -f /etc/.cardkvm-rw || { rw; RO=1; }
+mkdir -p /etc/kvmd/override.d
+if [ "$1" = off ]; then
+    rm -f $F
+    systemctl disable --now cardkvm-net
+    [ $RO = 1 ] && ro
+    systemctl restart kvmd
+    echo "Done: PiKVM uses its own keyboard/mouse again (CardKVM bridge off)"
+    for b in /etc/kvmd/override.yaml.before-cardkvm /etc/kvmd/override.yaml.prima-di-cardkvm; do
+        [ -f $b ] && echo "Note: your previous hid section is in $b"
+    done
+    exit 0
+fi
+cat > $F <<EOT
+# written by cardkvm-mode ($1)
+kvmd:
+    hid:
+        type: serial
+        device: $DEV
+        speed: 115200
+        reset_pin: -1
+        power_detect_pin: -1
+EOT
+systemctl enable cardkvm-net; systemctl restart cardkvm-net
+[ $RO = 1 ] && ro
+systemctl restart kvmd
+echo "Done: PiKVM uses $DEV"

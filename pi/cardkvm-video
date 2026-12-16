@@ -1,0 +1,843 @@
+#!/usr/bin/env python3
+# CardKVM - PiKVM video for the Cardputer web page (standard library only)
+#
+# Relays ustreamer's MJPEG stream (PiKVM's video program, socket /run/kvmd/ustreamer.sock)
+# on http://<Pi IP>:8099/stream?t=<code>   and   /snapshot?t=<code>
+# and /params?t=<code>  (GET: current and available resolution/FPS; POST with &resolution=...&desired_fps=...: changes them)
+# The code is in /etc/kvmd/cardkvm-video.env (CARDKVM_VIDEO_TOKEN); "cardkvm-mode status" shows it.
+# To keep ustreamer running with nobody on the PiKVM page, kvmd needs "streamer: forever: true"
+# (install.sh writes it to /etc/kvmd/override.d/91-cardkvm-video.yaml).
+#
+# Low latency (v5.5): a single reader keeps ustreamer's latest frame; every viewer always gets the
+# newest one and frames it can't keep up with are skipped instead of piling up in buffers (on slow
+# WiFi that queue reached seconds of delay). The multipart boundary is sent right after each frame,
+# so Chrome shows it without waiting for the next one.
+#
+# Terminal (v5.7): /term?t=<code> opens a Pi shell in the browser (xterm.js, files in
+# /usr/local/share/cardkvm/xterm, no Internet access needed). Same protection as the video: the code,
+# which the Cardputer's page only gets after the PIN. To turn it off: CARDKVM_TERM=0 in cardkvm-video.env.
+
+import base64
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import pty
+import pwd
+import select
+import signal
+import socket
+import struct
+import sys
+import termios
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+SOCK = os.environ.get("CARDKVM_VIDEO_SOCK", "/run/kvmd/ustreamer.sock")
+# PiKVM API on the local socket: root is a kvmd "internal" user, no password
+KVMD_SOCK = os.environ.get("CARDKVM_KVMD_SOCK", "/run/kvmd/kvmd.sock")
+PORT = int(os.environ.get("CARDKVM_VIDEO_PORT", "8099"))
+TOKEN = os.environ.get("CARDKVM_VIDEO_TOKEN", "")
+MAX_CLIENTS = 4
+_clients = threading.Semaphore(MAX_CLIENTS)
+BOUNDARY = b"cardkvmframe"
+# unsent bytes allowed in each viewer's queue: sendall waits until the queue drops below this,
+# so at most one frame is ever queued (TCP_NOTSENT_LOWAT, Linux)
+NOTSENT_LOWAT = 16384
+TCP_NOTSENT_LOWAT = getattr(socket, "TCP_NOTSENT_LOWAT", 25)
+# data "in flight" not yet acknowledged by the viewer: kept low so it does not pile up in WiFi/router
+# buffers (bufferbloat, hundreds of ms). BBR does the same on the congestion-control side.
+SNDBUF = 96 * 1024
+TCP_CONGESTION = getattr(socket, "TCP_CONGESTION", 13)
+
+# Preview for the Cardputer's screen (v6.0): /preview?t=<code>&w=240&h=135&z=1&x=0.5&y=0.5
+# The dongle's JPEG is decoded straight at reduced resolution (libjpeg DCT scaling, much lighter
+# than a full decode), optionally cropped (zoom z centred on x,y)
+# and sent back as a JPEG of a few KB, exactly w x h (black bars if the aspect differs).
+#
+# Continuous preview (v6.2): GET /pv?t=<code>&w=240&h=135 stays open. The Cardputer sends
+# "N <zoom> <x> <y> <ax> <ay>\n" when it is ready for a picture (ax, ay = exact mouse position
+# if known, otherwise -1); the Pi answers "P <bytes> <cx> <cy>\n" + JPEG, where cx, cy (0..10000,
+# -1 if unknown) is the mouse pointer found in the picture. The Pi only works when the screen
+# or the zoom/position change, and prepares the next picture while the Cardputer draws.
+#
+# The pointer is found by comparing frames at low resolution: a move leaves two small
+# spots of change (where it was, where it is now); whatever keeps changing is ignored.
+try:
+    import io
+    from PIL import Image, ImageChops
+    HAVE_PIL = True
+except ImportError:
+    HAVE_PIL = False
+_preview_lock = threading.Lock()   # one at a time: the Pi 3 has no CPU to spare
+
+GW, GH = 60, 34          # change grid (one cell ~ 32x32 px of a 1080p screen)
+THR = 28                 # grey-level change that counts
+SMALL = 6                # a pointer spot covers at most this many cells
+
+
+def clusters(cells):
+    """8-connected groups of changed cells -> list of sets of (cx, cy)."""
+    seen, out = set(), []
+    for c in cells:
+        if c in seen:
+            continue
+        stack, grp = [c], set()
+        seen.add(c)
+        while stack:
+            x, y = stack.pop()
+            grp.add((x, y))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    n = (x + dx, y + dy)
+                    if n in cells and n not in seen:
+                        seen.add(n)
+                        stack.append(n)
+        out.append(grp)
+    return out
+
+
+def centre(grp):
+    return (sum(c[0] for c in grp) / len(grp) + 0.5) / GW, (sum(c[1] for c in grp) / len(grp) + 0.5) / GH
+
+
+def near(grp, p, r=1.6):
+    if p is None:
+        return False
+    px, py = p[0] * GW, p[1] * GH
+    return any(abs(c[0] + 0.5 - px) <= r and abs(c[1] + 0.5 - py) <= r for c in grp)
+
+
+HOT = 2.4                # cells that keep changing (text caret, video) are ignored...
+DECAY = 0.9              # ...measured with a decaying change count per cell
+
+
+class CursorTracker:
+    def __init__(self):
+        self.prev = None          # previous grey frame (GW*4 x GH*4)
+        self.pos = None           # pointer position, 0..1
+        self.prev_small = []      # small spots of the previous change
+        self.heat = [0.0] * (GW * GH)
+
+    def seed(self, x, y):
+        """Exact position known (the Cardputer sent it to the PC)."""
+        self.pos = (x, y)
+
+    def _hot(self, grp):
+        return sum(self.heat[c[1] * GW + c[0]] for c in grp) / len(grp) > HOT
+
+    def feed(self, img):
+        g = img.convert("L").resize((GW * 4, GH * 4), Image.BOX)
+        if self.prev is None or self.prev.size != g.size:
+            self.prev = g
+            return self.pos
+        d = ImageChops.difference(g, self.prev)
+        self.prev = g
+        m = d.point(lambda v: 255 if v > THR else 0).resize((GW, GH), Image.BOX)
+        data = m.tobytes()
+        heat = self.heat
+        for i, v in enumerate(data):
+            heat[i] = heat[i] * DECAY + (1.0 if v else 0.0)
+        cells = {(i % GW, i // GW) for i, v in enumerate(data) if v}
+        if not cells:
+            return self.pos
+        small = [c for c in clusters(cells) if len(c) <= SMALL]
+        # only spots that do not keep blinking (text caret, video, animations)
+        cand = [c for c in small if not self._hot(c)]
+        # "fresh": not in the previous change. A moving pointer leaves its previous place
+        # (already seen) and takes a new one; a jump also has a single new place.
+        fresh = [c for c in cand if not any(c & p for p in self.prev_small)]
+        if len(fresh) == 1:
+            self.pos = centre(fresh[0])
+        elif not fresh and len(cand) == 1:
+            self.pos = centre(cand[0])              # small move: old and new place touch
+        elif len(fresh) > 1 and self.pos is not None:
+            self.pos = centre(min(fresh, key=lambda c: (centre(c)[0] - self.pos[0]) ** 2 + (centre(c)[1] - self.pos[1]) ** 2))
+        self.prev_small = small
+        return self.pos
+
+
+def decode_view(jpeg, w, h, z):
+    """Whole frame decoded at the smallest scale the zoom needs (at most 1/2)."""
+    im = Image.open(io.BytesIO(jpeg))
+    W, H = im.size
+    im.draft("RGB", (min(int(w * z), W // 2), min(int(h * z), H // 2)))
+    return im.convert("RGB")
+
+
+def crop_view(im, w, h, z, x, y):
+    W, H = im.size
+    cw, ch = W / z, H / z
+    left = min(max(x * W - cw / 2, 0), W - cw)
+    top = min(max(y * H - ch / 2, 0), H - ch)
+    im = im.crop((int(left), int(top), int(left + cw), int(top + ch)))
+    sc = min(w / im.size[0], h / im.size[1])
+    iw, ih = max(1, round(im.size[0] * sc)), max(1, round(im.size[1] * sc))
+    out = Image.new("RGB", (w, h))
+    out.paste(im.resize((iw, ih), Image.BILINEAR), ((w - iw) // 2, (h - ih) // 2))
+    b = io.BytesIO()
+    out.save(b, "JPEG", quality=75)
+    return b.getvalue()
+
+
+def make_preview(jpeg, w, h, z, x, y):
+    return crop_view(decode_view(jpeg, w, h, z), w, h, z, x, y)
+
+
+def ustreamer_snapshot():
+    up = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    up.settimeout(3)
+    try:
+        up.connect(SOCK)
+        up.sendall(b"GET /snapshot HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        data = b""
+        while True:
+            chunk = up.recv(262144)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        up.close()
+    head, _, body = data.partition(b"\r\n\r\n")
+    if b" 200 " not in head.split(b"\r\n", 1)[0]:
+        raise OSError("snapshot")
+    return body
+
+
+class Latest:
+    """Reads ustreamer's stream while there is at least one viewer and keeps the latest frame."""
+
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.frame = None       # (number, jpeg, time, grab time (Pi monotonic clock))
+        self.seq = 0
+        self.viewers = 0
+        self.down = False       # ustreamer unreachable
+        self.thread = None
+
+    def join(self):
+        with self.cv:
+            self.viewers += 1
+            if not self.thread or not self.thread.is_alive():
+                self.down = False
+                self.thread = threading.Thread(target=self._run, daemon=True)
+                self.thread.start()
+
+    def leave(self):
+        with self.cv:
+            self.viewers -= 1
+
+    def wait(self, after, timeout):
+        """The newest frame whose number differs from 'after' (None if none arrives)."""
+        with self.cv:
+            self.cv.wait_for(lambda: (self.frame and self.frame[0] != after) or self.down, timeout)
+            if self.frame and self.frame[0] != after:
+                return self.frame
+            return None
+
+    def _run(self):
+        while True:
+            with self.cv:
+                if self.viewers <= 0:
+                    self.frame = None
+                    self.thread = None
+                    return
+            try:
+                self._read()
+                continue            # no viewers left: re-checked above
+            except (OSError, ValueError):
+                pass
+            with self.cv:
+                self.frame = None
+                self.down = True
+                self.cv.notify_all()
+            time.sleep(0.5)
+            with self.cv:
+                self.down = False
+
+    def _read(self):
+        up = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        up.settimeout(5)
+        try:
+            up.connect(SOCK)
+            # extra_headers: ustreamer tells when it grabbed the frame from the dongle (to measure the delay)
+            up.sendall(b"GET /stream?extra_headers=1 HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            f = up.makefile("rb")
+            if b" 200 " not in f.readline():
+                raise ValueError("ustreamer")
+            while f.readline() not in (b"\r\n", b"\n", b""):
+                pass
+            while True:
+                with self.cv:
+                    if self.viewers <= 0:
+                        return
+                # part: --boundary, headers with Content-Length, jpeg
+                length = None
+                grab = None
+                while True:
+                    line = f.readline()
+                    if not line:
+                        raise ValueError("fine flusso")
+                    line = line.strip()
+                    if not line:
+                        if length is not None:
+                            break
+                        continue
+                    low = line.lower()
+                    if low.startswith(b"content-length:"):
+                        length = int(line.split(b":", 1)[1])
+                    elif low.startswith(b"x-ustreamer-grab-end-time:"):
+                        try:
+                            grab = float(line.split(b":", 1)[1])
+                        except ValueError:
+                            pass
+                data = f.read(length)
+                if len(data) != length:
+                    raise ValueError("fotogramma troncato")
+                with self.cv:
+                    self.seq += 1
+                    self.frame = (self.seq, data, time.time(), grab or time.monotonic())
+                    self.cv.notify_all()
+        finally:
+            up.close()
+
+
+LATEST = Latest()
+
+
+def kvmd_call(method, path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(5)
+    try:
+        s.connect(KVMD_SOCK)
+        s.sendall(f"{method} {path} HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n".encode())
+        data = b""
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        s.close()
+    head, _, body = data.partition(b"\r\n\r\n")
+    return json.loads(body or b"{}")
+
+
+# ---------------------------------------------------------------------------
+# terminal: Pi shell over WebSocket (protocol written here, standard library only)
+# ---------------------------------------------------------------------------
+XTERM_DIR = os.environ.get("CARDKVM_XTERM", "/usr/local/share/cardkvm/xterm")
+TERM_ON = os.environ.get("CARDKVM_TERM", "1") != "0"
+SHELL = os.environ.get("CARDKVM_SHELL", "/bin/bash")
+_terms = threading.Semaphore(3)
+XTERM_FILES = {"xterm.js": "text/javascript", "addon-fit.js": "text/javascript", "xterm.css": "text/css"}
+WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+TERM_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Pi terminal</title>
+<link rel="stylesheet" href="xterm/xterm.css">
+<style>
+html, body { margin:0; height:100%; background:#000; }
+body { display:flex; flex-direction:column; font:13px system-ui, sans-serif; }
+#t { flex:1; min-height:0; padding:4px 0 0 6px; }
+#keys { display:flex; gap:4px; flex-wrap:wrap; padding:5px; background:#111317; border-top:1px solid #2b2f37; }
+#keys button { background:#1c1f25; color:#e8e9ec; border:1px solid #2b2f37; border-radius:6px; padding:7px 10px; font:13px ui-monospace, monospace; touch-action:manipulation; }
+#keys button.on { background:#3fc1c9; color:#111317; }
+</style></head><body>
+<div id="t"></div>
+<div id="keys">
+<button data-k="\\x1b">Esc</button><button data-k="\\t">Tab</button><button id="ctrl">Ctrl</button>
+<button data-k="\\x03">Ctrl+C</button><button data-k="\\x1b[A">&uarr;</button><button data-k="\\x1b[B">&darr;</button>
+<button data-k="\\x1b[D">&larr;</button><button data-k="\\x1b[C">&rarr;</button><button data-k="|">|</button>
+<button data-k="~">~</button><button data-k="/">/</button><button data-k="-">-</button>
+</div>
+<script src="xterm/xterm.js"></script><script src="xterm/addon-fit.js"></script>
+<script>
+const tok = new URLSearchParams(location.search).get('t') || '';
+const coarse = matchMedia('(pointer: coarse)').matches;
+document.getElementById('keys').style.display = coarse ? '' : 'none';
+const term = new Terminal({ cursorBlink: true, fontSize: coarse ? 13 : 14, scrollback: 5000,
+  fontFamily: 'ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace', theme: { background: '#000000' } });
+const fit = new FitAddon.FitAddon();
+term.loadAddon(fit); term.open(document.getElementById('t')); fit.fit(); term.focus();
+let ws = null, closed = false, ctrl = false;
+function size() { if (ws && ws.readyState === 1) ws.send(new Uint8Array([1, term.cols >> 8, term.cols & 255, term.rows >> 8, term.rows & 255])); }
+function setCtrl(v) { ctrl = v; document.getElementById('ctrl').classList.toggle('on', v); }
+function out(d) {
+  if (closed) { if (d === '\\r') { closed = false; term.reset(); start(); } return; }
+  if (ctrl && d.length === 1) { const c = d.toUpperCase().charCodeAt(0); if (c >= 64 && c < 96) d = String.fromCharCode(c - 64); setCtrl(false); }
+  if (ws && ws.readyState === 1) ws.send(d);
+}
+function start() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/termws?t=' + encodeURIComponent(tok));
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { size(); term.focus(); };
+  ws.onmessage = e => term.write(new Uint8Array(e.data));
+  ws.onclose = () => { if (!closed) term.write('\\r\\n\\x1b[33m[session closed: Enter to reopen]\\x1b[0m\\r\\n'); closed = true; };
+}
+term.onData(out);
+term.onResize(size);
+new ResizeObserver(() => fit.fit()).observe(document.getElementById('t'));
+for (const b of document.querySelectorAll('#keys button')) {
+  b.addEventListener('pointerdown', e => e.preventDefault());   // la tastiera del telefono resta aperta
+  b.addEventListener('click', () => { if (b.id === 'ctrl') setCtrl(!ctrl); else out(JSON.parse('"' + b.dataset.k.replace(/\\\\x/g, '\\\\u00') + '"')); term.focus(); });
+}
+start();
+</script></body></html>
+"""
+
+
+def ws_send(sock, opcode, data):
+    n = len(data)
+    if n < 126:
+        head = struct.pack("!BB", 0x80 | opcode, n)
+    elif n < 65536:
+        head = struct.pack("!BBH", 0x80 | opcode, 126, n)
+    else:
+        head = struct.pack("!BBQ", 0x80 | opcode, 127, n)
+    sock.sendall(head + data)
+
+
+class WsReader:
+    """Incoming WebSocket messages from the browser (always masked)."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.buf = b""
+        self.frag = b""
+        self.frag_op = 0
+
+    def feed(self):
+        data = self.sock.recv(65536)
+        if not data:
+            raise ConnectionError("chiuso")
+        self.buf += data
+        msgs = []
+        while True:
+            if len(self.buf) < 2:
+                break
+            b0, b1 = self.buf[0], self.buf[1]
+            n, pos = b1 & 0x7F, 2
+            if n == 126:
+                if len(self.buf) < 4:
+                    break
+                n, pos = struct.unpack("!H", self.buf[2:4])[0], 4
+            elif n == 127:
+                if len(self.buf) < 10:
+                    break
+                n, pos = struct.unpack("!Q", self.buf[2:10])[0], 10
+            if n > 1 << 20:
+                raise ConnectionError("messaggio troppo grande")
+            masked = b1 & 0x80
+            need = pos + (4 if masked else 0) + n
+            if len(self.buf) < need:
+                break
+            payload = self.buf[pos + (4 if masked else 0):need]
+            if masked:
+                mask = self.buf[pos:pos + 4]
+                payload = bytes(c ^ mask[i & 3] for i, c in enumerate(payload))
+            self.buf = self.buf[need:]
+            op, fin = b0 & 0x0F, b0 & 0x80
+            if op == 0:                       # continuation
+                self.frag += payload
+                if fin:
+                    msgs.append((self.frag_op, self.frag))
+                    self.frag = b""
+            elif op in (1, 2) and not fin:
+                self.frag_op, self.frag = op, payload
+            else:
+                msgs.append((op, payload))
+        return msgs
+
+
+def run_terminal(sock):
+    try:
+        pw = pwd.getpwuid(os.getuid())
+        home, user = pw.pw_dir, pw.pw_name
+    except KeyError:
+        home, user = "/", "root"
+    pid, fd = pty.fork()
+    if pid == 0:
+        try:
+            os.chdir(home)
+        except OSError:
+            pass
+        env = {"TERM": "xterm-256color", "HOME": home, "USER": user, "LOGNAME": user, "SHELL": SHELL,
+               "PATH": "/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin", "LANG": os.environ.get("LANG", "C.UTF-8")}
+        try:
+            os.execve(SHELL, [SHELL, "-l"], env)
+        finally:
+            os._exit(127)
+    rd = WsReader(sock)
+    try:
+        while True:
+            r, _, _ = select.select([sock, fd], [], [], 30)
+            if not r:
+                ws_send(sock, 0x9, b"")       # ping: keeps the connection alive
+                continue
+            if fd in r:
+                try:
+                    data = os.read(fd, 65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    break                     # the shell ended (exit)
+                ws_send(sock, 0x2, data)
+            if sock in r:
+                for op, payload in rd.feed():
+                    if op == 1:
+                        os.write(fd, payload)
+                    elif op == 2 and len(payload) == 5 and payload[0] == 1:
+                        cols, rows = struct.unpack("!HH", payload[1:])
+                        if 0 < cols < 1000 and 0 < rows < 1000:
+                            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+                    elif op == 9:
+                        ws_send(sock, 0xA, payload)
+                    elif op == 8:
+                        ws_send(sock, 0x8, b"")
+                        return
+    except (OSError, ConnectionError):
+        pass
+    finally:
+        for sig in (signal.SIGHUP, signal.SIGKILL):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                break
+            time.sleep(0.3)
+            try:
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    break
+            except ChildProcessError:
+                break
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        os.close(fd)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Access-Control-Allow-Origin", "*")   # the page is served by the Cardputer (or opened from a file)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _params(self, q, change):
+        try:
+            if change:
+                args = []
+                if q.get("resolution"):
+                    args.append("resolution=" + "".join(c for c in q["resolution"][0] if c.isdigit() or c == "x"))
+                if q.get("desired_fps"):
+                    args.append("desired_fps=" + str(int(q["desired_fps"][0])))
+                if args:
+                    r = kvmd_call("POST", "/streamer/set_params?" + "&".join(args))
+                    if not r.get("ok"):
+                        return self._json(400, {"ok": False, "error": r.get("result")})
+            st = kvmd_call("GET", "/streamer")["result"]
+            params, limits, applied = st.get("params", {}), st.get("limits", {}), st.get("applied", {})
+            return self._json(200, {
+                "ok": True,
+                "resolution": params.get("resolution"),
+                "applied_resolution": applied.get("resolution"),
+                "resolutions": limits.get("available_resolutions", []),
+                "fps": params.get("desired_fps"),
+                "fps_max": limits.get("desired_fps", {}).get("max"),
+            })
+        except (OSError, ValueError, KeyError) as e:
+            return self._json(503, {"ok": False, "error": str(e)})
+
+    def _auth(self, url):
+        tok = parse_qs(url.query).get("t", [""])[0]
+        return bool(TOKEN) and hmac.compare_digest(tok, TOKEN)
+
+    def do_POST(self):
+        url = urlparse(self.path)
+        if url.path != "/params":
+            return self.send_error(404)
+        if not self._auth(url):
+            return self._json(403, {"ok": False, "error": "wrong video code"})
+        return self._params(parse_qs(url.query), True)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path == "/time":     # the Pi's clock, to measure the video delay in the page
+            if not self._auth(url):
+                return self._json(403, {"ok": False})
+            return self._json(200, {"ok": True, "mono": time.monotonic()})
+        if url.path == "/params":
+            if not self._auth(url):
+                return self._json(403, {"ok": False, "error": "wrong video code"})
+            return self._params(parse_qs(url.query), False)
+        if url.path == "/pv":
+            if not self._auth(url):
+                return self.send_error(403, "wrong video code")
+            return self._pv(parse_qs(url.query))
+        if url.path == "/preview":
+            if not self._auth(url):
+                return self.send_error(403, "wrong video code")
+            return self._preview(parse_qs(url.query))
+        if url.path.startswith("/xterm/") and url.path[7:] in XTERM_FILES:
+            return self._file(url.path[7:])
+        if url.path in ("/term", "/termws"):
+            if not TERM_ON:
+                return self.send_error(404, "terminal disabled (CARDKVM_TERM=0)")
+            if not self._auth(url):
+                return self.send_error(403, "wrong code")
+            if url.path == "/term":
+                body = TERM_PAGE.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            return self._termws()
+        if url.path not in ("/stream", "/snapshot"):
+            return self.send_error(404)
+        if not self._auth(url):
+            return self.send_error(403, "wrong video code")
+        if not _clients.acquire(blocking=False):
+            return self.send_error(503, "too many viewers")
+        try:
+            if url.path == "/snapshot":
+                return self._snapshot()
+            self._stream()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            _clients.release()
+
+    def _preview(self, q):
+        if not HAVE_PIL:
+            return self.send_error(503, "Pillow is missing")
+
+        def num(k, d, lo, hi):
+            try:
+                return min(hi, max(lo, float(q.get(k, [d])[0])))
+            except ValueError:
+                return d
+        w, h = int(num("w", 240, 16, 640)), int(num("h", 135, 16, 480))
+        z, x, y = num("z", 1, 1, 8), num("x", 0.5, 0, 1), num("y", 0.5, 0, 1)
+        try:
+            jpeg = ustreamer_snapshot()
+        except OSError:
+            return self.send_error(503, "PiKVM video is off")
+        with _preview_lock:
+            try:
+                body = make_preview(jpeg, w, h, z, x, y)
+            except Exception:   # noqa: BLE001  (unreadable picture)
+                return self.send_error(502, "invalid picture")
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _pv(self, q):
+        if not HAVE_PIL:
+            return self.send_error(503, "Pillow is missing")
+        try:
+            w = min(640, max(16, int(q.get("w", ["240"])[0])))
+            h = min(480, max(16, int(q.get("h", ["135"])[0])))
+        except ValueError:
+            return self.send_error(400)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-cardkvm-preview")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.flush()
+        sock = self.connection
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        cv = threading.Condition()
+        st = {"params": (1, 0.5, 0.5), "seed": None, "alive": True, "res": None, "n": 0}
+
+        def gen():
+            tracker = CursorTracker()
+            last_seq, last_params, frame = None, None, None
+            while st["alive"]:
+                fr = LATEST.wait(last_seq, 0.05)
+                if fr is None and LATEST.down:
+                    time.sleep(0.3)
+                with cv:
+                    params, seed = st["params"], st["seed"]
+                    st["seed"] = None
+                if fr is not None:
+                    frame = fr
+                if frame is None or (fr is None and params == last_params):
+                    continue
+                z, x, y = params
+                try:
+                    with _preview_lock:
+                        im = decode_view(frame[1], w, h, z)
+                        if seed:
+                            tracker.seed(*seed)
+                        if fr is not None:
+                            tracker.feed(im)
+                        jpeg = crop_view(im, w, h, z, x, y)
+                except Exception:   # noqa: BLE001  (unreadable frame)
+                    last_seq = frame[0]
+                    continue
+                last_seq, last_params = frame[0], params
+                with cv:
+                    st["n"] += 1
+                    st["res"] = (st["n"], jpeg, tracker.pos)
+                    cv.notify_all()
+
+        LATEST.join()
+        th = threading.Thread(target=gen, daemon=True)
+        th.start()
+        buf, sent = b"", 0
+        try:
+            while True:
+                r, _, _ = select.select([sock], [], [], 30)
+                if not r:
+                    return                      # the Cardputer stopped asking
+                data = sock.recv(512)
+                if not data:
+                    return
+                buf += data
+                want = False
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    p = line.split()
+                    if len(p) == 6 and p[0] == b"N":
+                        try:
+                            z = min(8.0, max(1.0, float(p[1])))
+                            x, y = min(1.0, max(0.0, float(p[2]))), min(1.0, max(0.0, float(p[3])))
+                            ax, ay = int(p[4]), int(p[5])
+                        except ValueError:
+                            continue
+                        with cv:
+                            st["params"] = (z, x, y)
+                            if ax >= 0 and ay >= 0:
+                                st["seed"] = (min(ax, 32767) / 32767, min(ay, 32767) / 32767)
+                            cv.notify_all()
+                        want = True
+                if not want:
+                    continue
+                with cv:
+                    cv.wait_for(lambda: st["res"] and st["res"][0] > sent, 2)
+                    res = st["res"]
+                if not res:
+                    sock.sendall(b"W\n")          # no video (yet): the Cardputer tries again
+                    continue
+                n, jpeg, pos = res
+                cx, cy = (int(pos[0] * 10000), int(pos[1] * 10000)) if pos else (-1, -1)
+                sock.sendall(b"P %d %d %d\n" % (len(jpeg), cx, cy) + jpeg)
+                sent = n
+        except OSError:
+            pass
+        finally:
+            st["alive"] = False
+            th.join(2)
+            LATEST.leave()
+
+    def _file(self, name):
+        try:
+            with open(os.path.join(XTERM_DIR, name), "rb") as f:
+                body = f.read()
+        except OSError:
+            return self.send_error(404)
+        self.send_response(200)
+        self.send_header("Content-Type", XTERM_FILES[name])
+        self.send_header("Cache-Control", "max-age=86400")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _termws(self):
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if "websocket" not in self.headers.get("Upgrade", "").lower() or not key:
+            return self.send_error(400, "WebSocket expected")
+        if not _terms.acquire(blocking=False):
+            return self.send_error(503, "too many terminals open")
+        try:
+            accept = base64.b64encode(hashlib.sha1(key.encode() + WS_GUID).digest()).decode()
+            self.wfile.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                              "Sec-WebSocket-Accept: %s\r\n\r\n" % accept).encode())
+            self.wfile.flush()
+            self.close_connection = True
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            run_terminal(self.connection)
+        finally:
+            _terms.release()
+
+    def _snapshot(self):
+        up = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            try:
+                up.connect(SOCK)
+            except OSError:
+                return self.send_error(503, "PiKVM video is off")
+            up.sendall(b"GET /snapshot HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            while True:
+                data = up.recv(65536)
+                if not data:
+                    break
+                self.wfile.write(data)
+        finally:
+            up.close()
+
+    def _stream(self):
+        LATEST.join()
+        try:
+            fr = LATEST.wait(None, 3)
+            if not fr:
+                return self.send_error(503, "PiKVM video is off")
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace;boundary=" + BOUNDARY.decode())
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            sock = self.connection
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            for level, opt, val in ((socket.IPPROTO_TCP, TCP_NOTSENT_LOWAT, NOTSENT_LOWAT),
+                                    (socket.SOL_SOCKET, socket.SO_SNDBUF, SNDBUF),
+                                    (socket.IPPROTO_TCP, TCP_CONGESTION, b"bbr")):
+                try:
+                    sock.setsockopt(level, opt, val)
+                except OSError:
+                    pass
+            sock.sendall(b"--" + BOUNDARY + b"\r\n")
+            while fr:
+                seq, jpeg, ts, grab = fr
+                # X-Grab: when ustreamer grabbed the frame (Pi monotonic clock, see /time)
+                # X-Pi: milliseconds spent on the Pi before sending
+                sock.sendall(b"Content-Type: image/jpeg\r\nContent-Length: %d\r\nX-Timestamp: %.3f\r\nX-Grab: %.4f\r\nX-Pi: %d\r\n\r\n"
+                             % (len(jpeg), ts, grab, (time.monotonic() - grab) * 1000) + jpeg + b"\r\n--" + BOUNDARY + b"\r\n")
+                fr = LATEST.wait(seq, 10)   # the newest: frames in between are skipped
+        finally:
+            LATEST.leave()
+
+
+def main():
+    if not TOKEN:
+        print("CARDKVM_VIDEO_TOKEN missing", file=sys.stderr)
+        return 1
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    srv.daemon_threads = True
+    print(f"Video on http://0.0.0.0:{PORT}/stream", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

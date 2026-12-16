@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>CardKVM</title>
+<style>
+  :root { --bg:#111317; --panel:#1c1f25; --line:#2b2f37; --text:#e8e9ec; --dim:#8b909a; --acc:#3fc1c9; --ok:#4cc38a; --err:#e5604f; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 -apple-system, system-ui, sans-serif; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:8px; padding:7px 10px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header b { font-size:16px; margin-right:4px; }
+  .st { display:flex; gap:10px; color:var(--dim); font-size:13px; align-items:center; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--err); margin-right:4px; }
+  .dot.on { background:var(--ok); }
+  .sp { flex:1; }
+  select, button, input[type=text], textarea { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:6px 10px; font-size:13px; font-family:inherit; }
+  button { cursor:pointer; touch-action:manipulation; }
+  button:hover, button.on { border-color:var(--acc); }
+  button.on { color:var(--bg); background:var(--acc); }
+  #login { max-width:420px; margin:50px auto; text-align:center; padding:0 16px; }
+  #login input { width:220px; font-size:28px; letter-spacing:8px; text-align:center; padding:10px; }
+  #login p { color:var(--dim); }
+  #err { color:var(--err); min-height:1.4em; }
+  #app { flex:1; display:flex; flex-direction:column; min-height:0; }
+  #note { padding:6px 12px; background:#2a2416; color:#e8c46a; font-size:13px; }
+  #note a { color:var(--acc); cursor:pointer; }
+  #setup { padding:4px 12px 10px; background:#2a2416; color:var(--dim); font-size:13px; }
+  #setup code { color:var(--text); background:var(--panel); padding:1px 5px; border-radius:4px; }
+  #screen { flex:1; position:relative; overflow:hidden; min-height:180px; background:#000; outline:none; cursor:crosshair; touch-action:none; user-select:none; -webkit-user-select:none; }
+  #screen.active { box-shadow:inset 0 0 0 2px var(--acc); }
+  #screen.rel { cursor:none; }
+  #screen.pad { background:repeating-linear-gradient(45deg,#15181d 0 12px,#13161a 12px 24px); }
+  video, #pimg { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:block; pointer-events:none; transform-origin:0 0; }
+  #hint { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); color:var(--dim); text-align:center; pointer-events:none; width:90%; }
+  #vstat { position:absolute; left:8px; top:8px; font:11px ui-monospace,monospace; color:#ddd; background:#0008; padding:2px 6px; border-radius:5px; pointer-events:none; }
+  #lcur { position:absolute; width:22px; height:22px; margin:-11px 0 0 -11px; border:2px solid var(--acc); border-radius:50%; box-shadow:0 0 0 1px #000c, inset 0 0 0 1px #000c; pointer-events:none; z-index:3; }
+  #lcur::after { content:''; position:absolute; left:50%; top:50%; width:4px; height:4px; margin:-2px 0 0 -2px; border-radius:50%; background:var(--acc); }
+  .fsel { width:2.6em; padding-left:4px; padding-right:0; }
+  #badge { position:absolute; right:10px; top:8px; font-size:12px; color:var(--acc); background:#000a; padding:3px 8px; border-radius:6px; pointer-events:none; }
+  .bar { display:flex; flex-wrap:wrap; gap:6px; padding:7px 10px; border-top:1px solid var(--line); align-items:center; }
+  .bar label { color:var(--dim); font-size:13px; }
+  .grp { display:flex; gap:4px; flex-wrap:wrap; }
+  #typer { display:flex; gap:6px; padding:7px 10px; border-top:1px solid var(--line); align-items:flex-start; flex-wrap:wrap; }
+  #typer textarea, #typer #live { flex:1; min-width:200px; }
+  #typer textarea { height:38px; resize:vertical; }
+  #typer #live { font-size:16px; padding:8px 10px; }
+  #typeMsg { color:var(--dim); font-size:12px; width:100%; }
+  .modal { position:fixed; inset:0; background:#000b; display:flex; align-items:center; justify-content:center; z-index:20; padding:10px; }
+  .modal .box { background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:12px 14px; width:100%; max-width:460px; max-height:92vh; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+  .mhead { display:flex; align-items:center; gap:8px; }
+  .mhead b { font-size:15px; }
+  .dim { color:var(--dim); font-size:12px; margin:0; }
+  #netNow { font-size:13px; }
+  #netMsg:empty { display:none; }
+  #netMsg { padding:7px 9px; border-radius:7px; background:var(--panel); font-size:13px; }
+  #netMsg.err { color:var(--err); } #netMsg.ok { color:var(--ok); }
+  #netMsg a, .dim a { color:var(--acc); }
+  #netList { display:flex; flex-direction:column; gap:4px; }
+  #netList button { display:flex; justify-content:space-between; gap:8px; text-align:left; }
+  #netList button span { color:var(--dim); white-space:nowrap; }
+  #netForm { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  #netForm input { flex:1; min-width:150px; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 10px; font-size:14px; }
+  #termPanel .box { max-width:none; width:100%; height:100%; padding:8px; }
+  #termFrame { flex:1; border:0; border-radius:6px; background:#000; width:100%; }
+  .hidden { display:none !important; }
+  @media (max-width:700px) { header .st span.lbl { display:none; } button { padding:8px 11px; } }
+</style>
+</head>
+<body>
+<header>
+  <b>CardKVM</b>
+  <div class="st">
+    <span><span id="dWs" class="dot"></span><span class="lbl" id="linkLbl">Cardputer</span></span>
+    <span><span id="dPc" class="dot"></span>PC</span>
+    <span id="leds"></span>
+    <span id="bat" class="hidden" title="Cardputer battery"></span>
+  </div>
+  <span class="sp"></span>
+  <select id="cam" title="Video source"><option value="">No video</option><option value="pikvm">PiKVM video</option></select>
+  <select id="res" title="Resolution" class="hidden">
+    <option value="1920x1080x30">1080p 30</option>
+    <option value="1280x720x60">720p 60</option>
+    <option value="1280x720x30">720p 30</option>
+    <option value="1024x768x30">1024×768</option>
+    <option value="800x600x30">800×600</option>
+  </select>
+  <select id="fps" title="Frames per second (PiKVM)" class="hidden"></select>
+  <span id="zoomBox" class="grp hidden">
+    <button id="bZoomOut" title="Zoom out">−</button><button id="bZoom1" title="Back to 100%">100%</button><button id="bZoomIn" title="Zoom in">+</button>
+  </span>
+  <button id="bNet" title="Cardputer WiFi: hotspot or existing network">Network</button>
+  <button id="bTerm" class="hidden" title="Pi terminal (PiKVM)">Terminal</button>
+  <button id="bMode" title="Absolute: the pointer follows yours. Relative: for the BIOS and systems without an absolute mouse">Mouse: absolute</button>
+  <button id="bFull">Fullscreen</button>
+</header>
+
+<div id="netPanel" class="modal hidden">
+  <div class="box">
+    <div class="mhead"><b>Cardputer network</b><span class="sp"></span><button id="netClose" title="Close">✕</button></div>
+    <div id="netNow"></div>
+    <div id="netMsg"></div>
+    <div id="netJoin" class="hidden">
+      <div class="mhead"><span class="dim">Join an existing WiFi network (2.4 GHz)</span><span class="sp"></span><button id="netScan">Scan</button></div>
+      <div id="netList"></div>
+      <div id="netForm" class="hidden"><b id="netSel"></b><input type="password" id="netPass" placeholder="Password" autocomplete="off"><button id="netGo">Connect</button></div>
+      <p class="dim">The Cardputer tries the network with its hotspot still on. If it works it hands it to the Pi, turns the hotspot off, and this page moves to the new address (put this device on the same network). A restart brings everything back to the hotspot.</p>
+    </div>
+    <button id="netAp" class="hidden">Back to the hotspot</button>
+  </div>
+</div>
+
+<div id="termPanel" class="modal hidden">
+  <div class="box">
+    <div class="mhead"><b>Pi terminal</b><span class="sp"></span><a id="termTab" class="dim" target="_blank">open in a tab</a><button id="termClose" title="Close">✕</button></div>
+    <iframe id="termFrame" title="Pi terminal"></iframe>
+  </div>
+</div>
+
+<div id="login">
+  <h2>PIN</h2>
+  <p>The PIN is on the Cardputer: Menu → Web page.</p>
+  <p><input type="text" id="host" placeholder="Cardputer IP" class="hidden" style="width:220px;font-size:16px;letter-spacing:0"></p>
+  <input id="pin" inputmode="numeric" maxlength="6" autocomplete="off">
+  <p id="err"></p>
+</div>
+
+<div id="app" class="hidden">
+  <div id="note" class="hidden">No video on this page: <a id="aHow">how to enable it</a> · keyboard, mouse and text work.</div>
+  <div id="setup" class="hidden">
+    The browser only shows the dongle (it is a "webcam") to secure pages. In Chrome:
+    <b>1)</b> <button id="bSave">Download the page</button> and open it with a double click (it connects to this Cardputer by itself), or
+    <b>2)</b> open <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code>, enter <code id="orig"></code>, <i>Enabled</i>, restart Chrome. Safari does not work.
+  </div>
+  <div id="screen" tabindex="0">
+    <video id="vid" autoplay muted playsinline></video>
+    <img id="pimg" class="hidden" alt="">
+    <div id="hint"></div>
+    <div id="badge" class="hidden"></div>
+    <div id="vstat" class="hidden"></div>
+    <div id="lcur" class="hidden"></div>
+  </div>
+  <div class="bar">
+    <div class="grp">
+      <button class="mod" data-m="ControlLeft">Ctrl</button>
+      <button class="mod" data-m="AltLeft">Alt</button>
+      <button class="mod" data-m="ShiftLeft">Shift</button>
+      <button class="mod" data-m="MetaLeft">Win</button>
+    </div>
+    <div class="grp">
+      <button data-k="ArrowLeft">←</button>
+      <button data-k="ArrowUp">↑</button>
+      <button data-k="ArrowDown">↓</button>
+      <button data-k="ArrowRight">→</button>
+      <button data-k="Tab">Tab</button>
+      <button data-k="Backspace">⌫</button>
+      <button data-k="Enter">Enter</button>
+      <button data-k="Escape">Esc</button>
+      <button data-k="Delete">Del</button>
+    </div>
+    <div class="grp">
+      <button data-k="F2">F2</button>
+      <button data-k="F8">F8</button>
+      <button data-k="F10">F10</button>
+      <button data-k="F11">F11</button>
+      <button data-k="F12">F12</button>
+      <span class="grp"><button id="bF" title="Chosen function key (with sticky Ctrl/Alt/Win, if on)">F5</button><select id="fsel" class="fsel" title="Pick a function key (F1–F24): it is sent at once"></select></span>
+      <button data-k="ControlLeft+AltLeft+Delete">Ctrl+Alt+Del</button>
+      <button data-k="AltLeft+Tab">Alt+Tab</button>
+    </div>
+    <div class="grp">
+      <button id="bHold" title="Keeps the left button pressed (to drag)">Hold click</button>
+      <button id="bKbd">Text</button>
+      <button id="bRel">Release all</button>
+    </div>
+    <span class="sp"></span>
+    <label>Speed <input type="range" id="speed" min="0.3" max="3" step="0.1" value="1" style="width:90px"></label>
+  </div>
+  <div id="typer" class="hidden">
+    <select id="tmode" title="Direct: every key goes to the PC at once. Paste: type or paste, then send">
+      <option value="live">Direct</option>
+      <option value="paste">Paste</option>
+    </select>
+    <select id="layout" title="Keyboard layout set on the PC">
+      <option value="us">US (BIOS)</option>
+      <option value="it">Italian</option>
+    </select>
+    <input type="text" id="live" placeholder="Type here: every key goes to the PC at once" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+    <span id="pasteBox" class="hidden" style="display:contents">
+      <textarea id="txt" placeholder="Text to type on the PC (new line = Enter)"></textarea>
+      <label><input type="checkbox" id="enterEnd"> Enter at the end</label>
+      <button id="bType">Type on the PC</button>
+      <button id="bStop" class="hidden">Ferma</button>
+    </span>
+    <div id="typeMsg"></div>
+  </div>
+</div>
+
+<script>
+const KEYMAP = /*KEYMAP*/{};
+const BAKED_HOST = '';   // set when the page is downloaded
+const $ = id => document.getElementById(id);
+const isFile = location.protocol === 'file:';
+const touchDev = matchMedia('(pointer: coarse)').matches;
+let host = isFile ? ((load('cardkvm-host-moved') && load('cardkvm-host')) || BAKED_HOST || load('cardkvm-host') || '') : location.hostname;
+let ws = null, authed = false, pin = load('cardkvm-pin') || '', link = null, piIp = '', piTok = '', piPort = '8099';
+let absMode = load('cardkvm-mode') !== 'rel', speed = +(load('cardkvm-speed') || 1);
+let buttons = 0, dx = 0, dy = 0, ax = -1, ay = -1, absDirty = false;
+let stream = null, videoOn = false, hold = false;
+
+function store(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
+function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------- link to the Cardputer (WebSocket) ----------
+function onText(m) {
+  if (m === 'OK') { authed = true; store('cardkvm-pin', pin); $('err').textContent = ''; showApp(); }
+  else if (m === 'NO') { authed = false; pin = ''; store('cardkvm-pin', null); showLogin('Wrong PIN'); }
+  else if (m === 'WAIT') showLogin('Too many attempts: try again in 30 seconds');
+  else if (m[0] === '{') { try { onJson(JSON.parse(m)); } catch (e) {} }
+  else if (m.startsWith('S,')) {
+    const [, pc, leds, ip, tok, port, bat, piOff] = m.split(',');
+    $('dPc').classList.toggle('on', pc === '1');
+    const l = +leds, t = [];
+    if (l & 1) t.push('Num'); if (l & 2) t.push('Caps'); if (l & 4) t.push('Scroll');
+    $('leds').textContent = t.join(' ');
+    if (ip) piIp = ip;
+    if (tok) { piTok = tok; piPort = port || '8099'; }   // video code: the Pi sends it to the Cardputer
+    $('bTerm').classList.toggle('hidden', !(piIp && piTok));
+    const b = bat === undefined ? -1 : +bat;   // battery %, -1 = unknown
+    $('bat').classList.toggle('hidden', b < 0);
+    if (b >= 0) {
+      $('bat').textContent = 'Bat ' + b + '%';
+      $('bat').style.color = b <= 20 ? 'var(--err)' : '';
+      if (b <= 20 && !batWarned) badge('Cardputer battery low (' + b + '%)');
+      batWarned = b <= 20 ? true : b > 25 ? false : batWarned;
+    }
+    if (piOff === '1' && !piOffShown) { piOffShown = true; badge('Cardputer battery low: Pi shut down'); }
+  }
+}
+function linkUp(kind) {
+  $('dWs').classList.add('on');
+  if (pin) link.text('PIN:' + pin);
+}
+function linkDown() { $('dWs').classList.remove('on'); $('dPc').classList.remove('on'); authed = false; }
+
+let batWarned = false, piOffShown = false;
+let wsT0 = 0, wsRx = 0;
+function connect() {
+  if (!host) { $('host').classList.remove('hidden'); return; }
+  try { ws = new WebSocket('ws://' + host + ':81/'); } catch (e) { setTimeout(connect, 2000); return; }
+  wsT0 = wsRx = Date.now();
+  ws.binaryType = 'arraybuffer';
+  link = { kind: 'ws', send: u => ws.readyState === 1 && ws.send(u), text: t => ws.readyState === 1 && ws.send(t) };
+  ws.onopen = () => linkUp('ws');
+  ws.onclose = () => { linkDown(); setTimeout(connect, 1500); };
+  ws.onmessage = ev => { wsRx = Date.now(); if (typeof ev.data === 'string') onText(ev.data); };
+}
+// a connection can die without the browser noticing (network change, Cardputer hotspot switching
+// channel): the Cardputer sends its status every second, so silence means a dead link -> new one
+setInterval(() => {
+  if (!ws) return;
+  const now = Date.now();
+  const dead = ws.readyState === 1 ? authed && now - wsRx > 7000 : ws.readyState === 0 && now - wsT0 > 8000;
+  if (!dead) return;
+  const old = ws;
+  old.onopen = old.onclose = old.onmessage = null;
+  try { old.close(); } catch (e) {}
+  linkDown();
+  connect();
+}, 1000);
+
+
+function showLogin(msg) {
+  $('login').classList.remove('hidden'); $('app').classList.add('hidden');
+  $('err').textContent = msg || ''; $('pin').value = '';
+}
+function showApp() {
+  $('login').classList.add('hidden'); $('app').classList.remove('hidden');
+  if (videoOn) return;
+  if (load('cardkvm-cam') === 'pikvm') openCam('pikvm');
+  else if (navigator.mediaDevices) { if (!stream) startVideo(); }
+  else { if (!touchDev) $('note').classList.remove('hidden'); setVideo(false); }
+}
+function send(b) { if (link && authed) link.send(new Uint8Array(b)); }
+
+// ---------- video from the dongle ----------
+const isPhoneCam = l => /facing|front|back|frontale|posteriore|camera2|selfie/i.test(l);
+async function listCams() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const sel = $('cam'); sel.innerHTML = '<option value="">No video</option><option value="pikvm">PiKVM video</option>';
+  devs.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || ('Video ' + (i + 1)); sel.appendChild(o); });
+  $('res').classList.remove('hidden');
+  return devs;
+}
+async function startVideo() {
+  try {
+    let id = load('cardkvm-cam');
+    if (id === null) {          // first time: ask permission and look for the dongle (never the phone camera)
+      const s = await navigator.mediaDevices.getUserMedia({ video: true });
+      s.getTracks().forEach(t => t.stop());
+      const devs = await listCams();
+      const d = devs.find(d => !isPhoneCam(d.label) && /usb3|ms21|macrosilicon|capture|hdmi|cam link|uvc|usb video/i.test(d.label))
+             || (touchDev ? null : devs.find(d => !isPhoneCam(d.label)));
+      id = d ? d.deviceId : '';
+      store('cardkvm-cam', id);
+    } else await listCams();
+    openCam(id);
+  } catch (e) { setVideo(false); badge('Video not available: ' + e.name); }
+}
+let usePi = false;
+async function openPi() {
+  // MJPEG video from the Pi's cardkvm-video service. IP and code come from the Cardputer (which gets
+  // them from the Pi); if the Pi is not connected over WiFi (cable), they are asked once.
+  for (let i = 0; i < 20 && !piTok; i++) await sleep(100);
+  let ip = piTok ? piIp : (piIp || load('cardkvm-piip'));
+  if (!ip) ip = prompt('IP address of the Pi with PiKVM:') || '';
+  let tok = piTok || load('cardkvm-pitoken');
+  if (!tok) tok = prompt('Video code of the Pi (on the Pi: cardkvm-mode status):') || '';
+  if (!ip || !tok) { $('cam').value = ''; setVideo(false); return; }
+  if (!piTok) { store('cardkvm-piip', ip); store('cardkvm-pitoken', tok); }
+  piBase = 'http://' + ip + ':' + (piTok ? piPort : '8099'); piUseTok = tok; piFails = 0; piIpShown = ip;
+  usePi = true; setVideo(true);
+  piStart();
+  piParams();
+}
+let piBase = '', piUseTok = '', piFails = 0, piIpShown = '';
+const piStreamUrl = () => piBase + '/stream?t=' + encodeURIComponent(piUseTok) + '&_=' + Date.now();
+
+// Reader for the Pi's MJPEG stream: the page reads the frames itself (fetch) instead of leaving them
+// to the <img>, so it always shows the newest one (if the phone can't draw them fast enough, old ones
+// are skipped) and can tell how many frames and how much data really arrive.
+let piCtl = null, piRetryT = 0;
+function piStart() {
+  piStop();
+  if (piTok && piIp) { piBase = 'http://' + piIp + ':' + piPort; piUseTok = piTok; piIpShown = piIp; }   // the Pi may have changed network
+  piOff = null; piSync();
+  const ctl = new AbortController(); piCtl = ctl;
+  piRead(ctl).catch(() => {}).finally(() => {
+    if (piCtl !== ctl || !usePi) return;          // stopped on purpose or replaced
+    piCtl = null;
+    // the stream also drops when PiKVM changes resolution: retry
+    if (++piFails > 6) {
+      badge('PiKVM video unreachable (' + piIpShown + ')');
+      if (!piTok) store('cardkvm-pitoken', null); $('cam').value = ''; openCam(''); return;
+    }
+    piRetryT = setTimeout(() => { if (usePi) piStart(); }, 1000);
+  });
+}
+function piStop() {
+  clearTimeout(piRetryT);
+  if (piCtl) { piCtl.abort(); piCtl = null; }
+  $('vstat').classList.add('hidden');
+}
+async function piRead(ctl) {
+  const r = await fetch(piStreamUrl(), { signal: ctl.signal, cache: 'no-store' });
+  if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+  const rd = r.body.getReader();
+  let buf = new Uint8Array(1 << 19), len = 0, pos = 0, first = true;
+  const st = { n: 0, bytes: 0, t: performance.now() };
+  for (;;) {
+    const { value, done } = await rd.read();
+    if (done) throw new Error('fine');
+    if (piCtl !== ctl) return;
+    if (len + value.length > buf.length) {           // room: compact first, then grow
+      buf.copyWithin(0, pos, len); len -= pos; pos = 0;
+      if (len + value.length > buf.length) { const nb = new Uint8Array(Math.max(buf.length * 2, len + value.length)); nb.set(buf.subarray(0, len)); buf = nb; }
+    }
+    buf.set(value, len); len += value.length; st.bytes += value.length;
+    for (;;) {                                        // part: [--boundary] headers, blank line, jpeg
+      let h = -1;
+      for (let i = pos; i + 3 < len && i < pos + 1024; i++) if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) { h = i; break; }
+      if (h < 0) { if (len - pos >= 1024) throw new Error('intestazione'); break; }
+      const hd = new TextDecoder().decode(buf.subarray(pos, h));
+      const m = /content-length:\s*(\d+)/i.exec(hd);
+      if (!m) throw new Error('senza lunghezza');
+      const n = +m[1], b = h + 4;
+      if (len < b + n) break;                         // frame not fully arrived yet
+      const g = /x-grab:\s*([\d.]+)/i.exec(hd), pm = /x-pi:\s*(\d+)/i.exec(hd);
+      piShow(buf.slice(b, b + n), g ? +g[1] : 0, pm ? +pm[1] : -1); pos = b + n; st.n++;
+      if (first) { first = false; piFails = 0; }
+    }
+    const now = performance.now();
+    if (now - st.t >= 1000) {
+      const s = (now - st.t) / 1000, im = $('pimg');
+      let t = (im.naturalWidth ? im.naturalWidth + '×' + im.naturalHeight + ' · ' : '') + Math.round(st.n / s) + ' fps · ' + (st.bytes / s >= 1e6 ? (st.bytes / s / 1e6).toFixed(1) + ' MB/s' : Math.round(st.bytes / s / 1e3) + ' KB/s');
+      const lat = median(piLat), pi = median(piPiMs);
+      if (lat != null) {
+        t += ' · delay ' + Math.round(lat) + ' ms';
+        if (lat > 250 && im.naturalWidth >= 1600) t += ' (try 1280×720)';
+        $('vstat').title = 'From the grab on the Pi to this screen: ' + Math.round(lat) + ' ms (on the Pi: ' + Math.round(pi || 0) +
+          ' ms). The HDMI dongle adds about 50–100 ms that cannot be measured.';
+      }
+      $('vstat').textContent = t;
+      $('vstat').classList.remove('hidden');
+      st.n = 0; st.bytes = 0; st.t = now; piLat = []; piPiMs = [];
+      if (Date.now() - piSyncAt > 20000) piSync();
+    }
+  }
+}
+// video delay: the Pi's clock (GET /time) compared with ours, keeping the sample with the
+// shortest round trip. Delay = from when ustreamer grabbed the frame to when it is on screen here.
+let piOff = null, piSyncAt = 0, piLat = [], piPiMs = [];
+const median = a => { if (!a.length) return null; const b = a.slice().sort((x, y) => x - y); return b[b.length >> 1]; };
+async function piSync() {
+  piSyncAt = Date.now();
+  let best = null;
+  for (let i = 0; i < 5; i++) {
+    try {
+      const t0 = performance.now();
+      const j = await (await fetch(piBase + '/time?t=' + encodeURIComponent(piUseTok), { cache: 'no-store' })).json();
+      const t1 = performance.now();
+      if (j.mono && (!best || t1 - t0 < best.rtt)) best = { rtt: t1 - t0, off: j.mono * 1000 - (t0 + t1) / 2 };
+    } catch (e) { return; }
+  }
+  if (best) piOff = best.off;
+}
+// draws one frame at a time, always the newest
+let piPending = null, piBusy = false, piUrl = '';
+function piShow(bytes, grab, piMs) { piPending = { bytes, grab, piMs }; if (!piBusy) piDraw(); }
+async function piDraw() {
+  piBusy = true;
+  const im = $('pimg');
+  while (piPending && usePi) {
+    const fr = piPending; piPending = null;
+    const url = URL.createObjectURL(new Blob([fr.bytes], { type: 'image/jpeg' }));
+    const w = im.naturalWidth;
+    im.src = url;
+    try { await im.decode(); } catch (e) {}
+    await new Promise(r => requestAnimationFrame(r));   // the frame is on screen
+    if (fr.grab && piOff != null) { piLat.push(performance.now() - (fr.grab * 1000 - piOff)); if (fr.piMs >= 0) piPiMs.push(fr.piMs); }
+    if (piUrl) URL.revokeObjectURL(piUrl);
+    piUrl = url;
+    if (!w && im.naturalWidth) badge('PiKVM ' + im.naturalWidth + '×' + im.naturalHeight);
+  }
+  piBusy = false;
+}
+// PiKVM resolution and FPS, read and changed through the Pi's service
+async function piParams(change) {
+  try {
+    const r = await fetch(piBase + '/params?t=' + encodeURIComponent(piUseTok) + (change || ''), { method: change ? 'POST' : 'GET' });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || r.status);
+    const res = $('res'), fps = $('fps');
+    if (j.resolutions && j.resolutions.length) {
+      res.innerHTML = j.resolutions.map(x => '<option value="pi:' + x + '">' + x.replace('x', '×') + '</option>').join('');
+      res.value = 'pi:' + j.resolution; res.classList.remove('hidden');
+    } else res.classList.add('hidden');
+    const max = j.fps_max || 60;
+    fps.innerHTML = [5, 10, 15, 20, 25, 30, 40, 50, 60].filter(f => f <= max).map(f => '<option value="' + f + '">' + f + ' fps</option>').join('');
+    if (j.fps) { if (![...fps.options].some(o => +o.value === j.fps)) fps.insertAdjacentHTML('beforeend', '<option value="' + j.fps + '">' + j.fps + ' fps</option>'); fps.value = j.fps; }
+    fps.classList.remove('hidden');
+    if (change) { badge('PiKVM: ' + (j.resolution || '') + ' ' + (j.fps || '') + ' fps'); setTimeout(() => { if (usePi) piStart(); }, 1200); }
+  } catch (e) { if (change) badge('Cannot change the PiKVM video'); }
+}
+const DONGLE_RES = $('res').innerHTML;
+function restoreDongleRes() { $('res').innerHTML = DONGLE_RES; if (load('cardkvm-res')) $('res').value = load('cardkvm-res'); }
+async function openCam(id) {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  if (usePi && id !== 'pikvm') { piStop(); $('pimg').removeAttribute('src'); usePi = false; $('fps').classList.add('hidden'); restoreDongleRes(); }
+  $('cam').value = id || '';
+  if (id === 'pikvm') { openPi(); return; }
+  if (!id) { setVideo(false); return; }
+  const [w, h, f] = $('res').value.split('x').map(Number);
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: id }, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: f } } });
+    $('vid').srcObject = stream; setVideo(true);
+    const s = stream.getVideoTracks()[0].getSettings();
+    badge(s.width + '×' + s.height + ' ' + Math.round(s.frameRate || 0) + ' fps');
+  } catch (e) { setVideo(false); badge('Cannot open the video (' + e.name + ')'); }
+}
+function setVideo(on) {
+  videoOn = on; lcur();
+  if (on && !absMode && load('cardkvm-mode') !== 'rel') setMode(true, true);
+  $('vid').classList.toggle('hidden', !on || usePi);
+  $('pimg').classList.toggle('hidden', !on || !usePi);
+  if (on) $('note').classList.add('hidden');
+  if (!usePi) $('res').classList.toggle('hidden', !on || !navigator.mediaDevices);
+  $('zoomBox').classList.toggle('hidden', !on);
+  if (!on) { zoom = 1; zx = zy = 0; applyZoom(); }
+  scr.classList.toggle('pad', !on);
+  if (!on && absMode) setMode(false, true);   // without a picture the absolute mouse makes no sense
+  hint();
+}
+function hint() {
+  const h = $('hint');
+  if (scr.classList.contains('active') && !touchDev) { h.textContent = ''; return; }
+  if (touchDev && !videoOn) h.innerHTML = 'Touchpad<br>drag = move · tap = click · double-tap and hold = drag · two fingers = right click / scroll';
+  else if (touchDev) h.innerHTML = '';
+  else if (videoOn) h.innerHTML = 'Click the picture to control the PC.<br>Shift+Esc (or click outside) to stop.';
+  else h.innerHTML = 'Click here to control the PC with mouse and keyboard.<br>Shift+Esc to stop.';
+}
+let badgeT;
+function badge(t) { const b = $('badge'); b.textContent = t; b.classList.remove('hidden'); clearTimeout(badgeT); badgeT = setTimeout(() => b.classList.add('hidden'), 3000); }
+
+// ---------- mouse and keyboard ----------
+const scr = $('screen'), vid = $('vid');
+const locked = () => document.pointerLockElement === scr;
+const active = () => authed && (document.activeElement === scr || locked());
+
+function key(code, down) { const m = KEYMAP[code]; if (m) send([1, m, down ? 1 : 0]); return !!m; }
+function releaseAll() { buttons = hold ? 1 : 0; send([3]); if (hold) mouseNow(); }
+
+// zoom: the picture is scaled and moved (transform); everything else follows it
+let zoom = 1, zx = 0, zy = 0;
+function applyZoom() {
+  const r = scr.getBoundingClientRect(), W = r.width, H = r.height;
+  zoom = Math.min(6, Math.max(1, zoom));
+  zx = Math.min(0, Math.max(W - W * zoom, zx)); zy = Math.min(0, Math.max(H - H * zoom, zy));
+  const t = zoom === 1 ? '' : 'translate(' + zx + 'px,' + zy + 'px) scale(' + zoom + ')';
+  vid.style.transform = t; $('pimg').style.transform = t;
+  $('bZoom1').textContent = Math.round(zoom * 100) + '%';
+}
+function zoomAt(z, cx, cy) {        // zooms keeping the screen point (cx, cy) fixed
+  const r = scr.getBoundingClientRect(), px = cx - r.left, py = cy - r.top;
+  z = Math.min(6, Math.max(1, z));
+  zx = px - (px - zx) * z / zoom; zy = py - (py - zy) * z / zoom; zoom = z; applyZoom();
+}
+function zoomFollow(cx, cy) {       // with a mouse: the zoomed area follows the pointer (magnifier)
+  if (zoom === 1) return;
+  const r = scr.getBoundingClientRect();
+  zx = -((cx - r.left) / r.width) * r.width * (zoom - 1); zy = -((cy - r.top) / r.height) * r.height * (zoom - 1); applyZoom();
+}
+const scrCenter = () => { const r = scr.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+$('bZoomIn').onclick = () => zoomAt(zoom * 1.25, ...scrCenter());
+$('bZoomOut').onclick = () => zoomAt(zoom / 1.25, ...scrCenter());
+$('bZoom1').onclick = () => { zoom = 1; zx = zy = 0; applyZoom(); };
+window.addEventListener('resize', applyZoom);
+
+function videoPos(cx, cy) {        // picture point under the finger/mouse, 0..32767 (zoom included)
+  const r = (usePi ? $('pimg') : vid).getBoundingClientRect();
+  const pim = $('pimg');
+  const vw = (usePi ? pim.naturalWidth : vid.videoWidth) || 16, vh = (usePi ? pim.naturalHeight : vid.videoHeight) || 9;
+  const sc = Math.min(r.width / vw, r.height / vh), cw = vw * sc, ch = vh * sc;
+  const x = (cx - r.left - (r.width - cw) / 2) / cw, y = (cy - r.top - (r.height - ch) / 2) / ch;
+  return [Math.round(Math.min(1, Math.max(0, x)) * 32767), Math.round(Math.min(1, Math.max(0, y)) * 32767)];
+}
+function absSend(w) { if (ax >= 0) send([4, buttons, ax & 255, ax >> 8, ay & 255, ay >> 8, (w || 0) & 255]); }
+function relSend(w) {
+  const x = Math.max(-32767, Math.min(32767, Math.round(dx))), y = Math.max(-32767, Math.min(32767, Math.round(dy)));
+  send([2, buttons, x & 255, (x >> 8) & 255, y & 255, (y >> 8) & 255, (w || 0) & 255]); dx -= x; dy -= y;
+}
+function mouseNow(w) { absMode && videoOn ? absSend(w) : relSend(w); }
+function tick() {
+  if (absMode && absDirty) { absSend(); absDirty = false; }
+  if (!absMode && (Math.abs(dx) >= 1 || Math.abs(dy) >= 1)) relSend();
+  requestAnimationFrame(tick);
+}
+
+// computer mouse
+const BTN = { 0: 1, 2: 2, 1: 4 };
+scr.addEventListener('mousedown', e => {
+  if (!authed || e.sourceCapabilities?.firesTouchEvents) return;
+  if (!active()) {                 // the first click only activates, it does not reach the PC
+    scr.focus(); if (!absMode) scr.requestPointerLock();
+    e.preventDefault(); return;
+  }
+  if (!absMode && !locked()) return;
+  if (absMode) [ax, ay] = videoPos(e.clientX, e.clientY);
+  if (BTN[e.button]) { buttons |= BTN[e.button]; mouseNow(); }
+  e.preventDefault();
+});
+document.addEventListener('mouseup', e => {
+  if (!active() || !BTN[e.button] || !(buttons & BTN[e.button]) || (hold && e.button === 0)) return;
+  buttons &= ~BTN[e.button]; mouseNow();
+});
+scr.addEventListener('mousemove', e => {
+  if (videoOn && !touchDev) zoomFollow(e.clientX, e.clientY);
+  if (active() && absMode) { [ax, ay] = videoPos(e.clientX, e.clientY); absDirty = true; }
+});
+document.addEventListener('mousemove', e => { if (locked()) { dx += e.movementX * speed; dy += e.movementY * speed; } });
+scr.addEventListener('wheel', e => {
+  if (!active()) return;
+  mouseNow(e.deltaY > 0 ? -1 : (e.deltaY < 0 ? 1 : 0)); e.preventDefault();
+}, { passive: false });
+scr.addEventListener('contextmenu', e => e.preventDefault());
+scr.addEventListener('focus', () => { scr.classList.add('active'); hint(); });
+scr.addEventListener('blur', () => { scr.classList.remove('active'); releaseAll(); hint(); });
+document.addEventListener('pointerlockchange', () => { if (!locked() && !absMode) { scr.blur(); releaseAll(); } });
+
+// local cursor on the phone (video + absolute mouse): shows right away where the pointer lands,
+// without waiting for the video (which always arrives a bit later)
+function lcur(cx, cy) {
+  const el = $('lcur');
+  if (cx == null || !(absMode && videoOn && touchDev)) { el.classList.add('hidden'); return; }
+  const r = scr.getBoundingClientRect();
+  el.style.left = (cx - r.left) + 'px'; el.style.top = (cy - r.top) + 'px'; el.classList.remove('hidden');
+}
+// touch: touchpad (no video) or tap on the picture (video + absolute mouse)
+let t0 = null, tLast = null, tMoved = 0, tFingers = 0, wheelAcc = 0, lastTap = 0, tDrag = false, tPend = false, pinch = null;
+const tDist = e => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+const tMid = e => [(e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2];
+function clickBtn(b) { buttons |= b; mouseNow(); setTimeout(() => { buttons &= ~b; if (hold) buttons |= 1; mouseNow(); }, 40); }
+scr.addEventListener('touchstart', e => {
+  if (!authed) return;
+  e.preventDefault();
+  tFingers = Math.max(tFingers, e.touches.length);
+  const t = e.touches[0];
+  if (e.touches.length === 1) {
+    t0 = { x: t.clientX, y: t.clientY, time: Date.now() }; tMoved = 0;
+    tPend = Date.now() - lastTap < 300;   // double tap: drag if the finger moves, otherwise double click
+  } else { tPend = false; if (tDrag) { tDrag = false; buttons &= hold ? 1 : ~1; mouseNow(); } }
+  if (e.touches.length === 2 && videoOn) { const [mx0, my0] = tMid(e); pinch = { d0: tDist(e), z0: zoom, mx0, my0, zx0: zx, zy0: zy, mode: '' }; }
+  tLast = { x: t.clientX, y: t.clientY };
+  if (absMode && videoOn && e.touches.length === 1) { [ax, ay] = videoPos(t.clientX, t.clientY); absSend(); lcur(t.clientX, t.clientY); }
+  else if (e.touches.length >= 2) lcur();
+}, { passive: false });
+scr.addEventListener('touchmove', e => {
+  if (!authed || !tLast) return;
+  e.preventDefault();
+  const t = e.touches[0], mx = t.clientX - tLast.x, my = t.clientY - tLast.y;
+  tMoved += Math.abs(mx) + Math.abs(my); tLast = { x: t.clientX, y: t.clientY };
+  if (tPend && e.touches.length === 1 && tMoved > 6) { tPend = false; tDrag = true; buttons |= 1; mouseNow(); }
+  if (e.touches.length >= 2 && pinch) {            // with video: pinch = zoom, two fingers = pan
+    const d = tDist(e), [mx2, my2] = tMid(e), r = scr.getBoundingClientRect();
+    if (!pinch.mode) {
+      if (Math.abs(d - pinch.d0) > 24) pinch.mode = 'zoom';
+      else if (Math.hypot(mx2 - pinch.mx0, my2 - pinch.my0) > 10) pinch.mode = pinch.z0 > 1 ? 'pan' : 'wheel';
+    }
+    if (pinch.mode === 'zoom') {
+      const z = Math.min(6, Math.max(1, pinch.z0 * d / pinch.d0));
+      const px = (pinch.mx0 - r.left - pinch.zx0) / pinch.z0, py = (pinch.my0 - r.top - pinch.zy0) / pinch.z0;
+      zoom = z; zx = mx2 - r.left - px * z; zy = my2 - r.top - py * z; applyZoom();
+    } else if (pinch.mode === 'pan') {
+      zx = pinch.zx0 + (mx2 - pinch.mx0); zy = pinch.zy0 + (my2 - pinch.my0); applyZoom();
+    } else if (pinch.mode === 'wheel') {
+      wheelAcc += my;
+      while (Math.abs(wheelAcc) >= 18) { const s = wheelAcc > 0 ? 1 : -1; mouseNow(s); wheelAcc -= s * 18; }
+    }
+  } else if (e.touches.length >= 2) {              // two fingers: wheel
+    wheelAcc += my;
+    while (Math.abs(wheelAcc) >= 18) { const s = wheelAcc > 0 ? 1 : -1; mouseNow(s); wheelAcc -= s * 18; }
+  } else if (absMode && videoOn) { [ax, ay] = videoPos(t.clientX, t.clientY); absDirty = true; lcur(t.clientX, t.clientY); }
+  else { dx += mx * 1.6 * speed; dy += my * 1.6 * speed; }
+}, { passive: false });
+scr.addEventListener('touchend', e => {
+  if (!authed) return;
+  e.preventDefault();
+  if (e.touches.length) return;
+  const quick = t0 && Date.now() - t0.time < 300 && tMoved < 12 && !(pinch && pinch.mode);
+  pinch = null; tPend = false;
+  if (tDrag) { tDrag = false; buttons &= hold ? 1 : ~1; mouseNow(); lastTap = 0; }   // end of drag
+  else if (tPend && quick) { clickBtn(1); lastTap = 0; }                             // double click
+  else if (quick) { clickBtn(tFingers >= 2 ? 2 : 1); lastTap = tFingers >= 2 ? 0 : Date.now(); }
+  else lastTap = 0;
+  t0 = tLast = null; tFingers = 0; wheelAcc = 0;
+}, { passive: false });
+
+// computer keyboard. Esc goes to the PC; to stop controlling it: Shift+Esc
+// (with the relative mouse outside fullscreen the browser still takes Esc to release the pointer)
+function stopControl() {
+  releaseAll();
+  if (locked()) document.exitPointerLock();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  try { navigator.keyboard.unlock(); } catch (e) {}
+  scr.blur();
+}
+document.addEventListener('keydown', e => {
+  if (!active()) return;
+  e.preventDefault();
+  if (e.code === 'Escape' && e.shiftKey) { stopControl(); return; }
+  if (!e.repeat) key(e.code, true);   // key repeat is done by the PC
+});
+document.addEventListener('keyup', e => { if (active()) { e.preventDefault(); key(e.code, false); } });
+window.addEventListener('blur', releaseAll);
+
+// ---------- buttons ----------
+const mods = () => [...document.querySelectorAll('button.mod.on')].map(b => b.dataset.m);
+const clearMods = () => document.querySelectorAll('button.mod.on').forEach(m => m.classList.remove('on'));
+document.querySelectorAll('button.mod').forEach(b => b.addEventListener('click', () => b.classList.toggle('on')));
+async function combo(ks) {
+  ks.forEach(k => key(k, true)); await sleep(60);
+  ks.slice().reverse().forEach(k => key(k, false));
+}
+document.querySelectorAll('button[data-k]').forEach(b => b.addEventListener('click', async () => {
+  const ks = [...mods(), ...b.dataset.k.split('+')];
+  document.querySelectorAll('button.mod.on').forEach(m => m.classList.remove('on'));
+  await combo(ks);
+}));
+// function key of choice (F1–F24): picked from the menu it is sent at once; the button repeats it
+for (let i = 1; i <= 24; i++) { const o = document.createElement('option'); o.value = o.textContent = 'F' + i; $('fsel').appendChild(o); }
+$('fsel').value = $('bF').textContent = load('cardkvm-fkey') || 'F5';
+async function pressF() { const ks = [...mods(), $('fsel').value]; clearMods(); await combo(ks); }
+$('bF').onclick = pressF;
+$('fsel').onchange = () => { $('bF').textContent = $('fsel').value; store('cardkvm-fkey', $('fsel').value); pressF(); };
+$('bHold').onclick = () => { hold = !hold; $('bHold').classList.toggle('on', hold); buttons = hold ? (buttons | 1) : (buttons & ~1); mouseNow(); };
+$('bRel').onclick = () => { hold = false; $('bHold').classList.remove('on'); document.querySelectorAll('button.mod.on').forEach(m => m.classList.remove('on')); releaseAll(); };
+$('bKbd').onclick = () => { const t = $('typer'); t.classList.toggle('hidden'); $('bKbd').classList.toggle('on', !t.classList.contains('hidden')); if (!t.classList.contains('hidden')) setTmode($('tmode').value); };
+function setMode(abs, auto) {
+  absMode = abs; lcur(); if (!auto) store('cardkvm-mode', abs ? 'abs' : 'rel');
+  $('bMode').textContent = 'Mouse: ' + (abs ? 'absolute' : 'relative');
+  scr.classList.toggle('rel', !abs && !touchDev);
+  if (locked()) document.exitPointerLock();
+}
+$('bMode').onclick = () => { if (!videoOn && !absMode) { badge('The absolute mouse needs the video'); return; } setMode(!absMode); };
+$('bFull').onclick = async () => {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  await (touchDev ? document.documentElement : scr).requestFullscreen();
+  if (!touchDev) scr.focus();
+  // in fullscreen Chrome also passes Esc and shortcuts through (hold Esc to leave)
+  try { await navigator.keyboard.lock(); badge('Shift+Esc to leave'); } catch (e) {}
+};
+// in fullscreen the screen of the phone/computer stays on (Screen Wake Lock: only on secure pages,
+// i.e. the downloaded page or with the Chrome flag; on plain http the browser does not offer it)
+let wake = null;
+async function wakeSync() {
+  const want = !!document.fullscreenElement && document.visibilityState === 'visible';
+  try {
+    if (want && !wake && navigator.wakeLock) {
+      wake = await navigator.wakeLock.request('screen');
+      wake.addEventListener('release', () => { wake = null; });
+    } else if (!want && wake) { await wake.release(); wake = null; }
+  } catch (e) { wake = null; }
+}
+document.addEventListener('fullscreenchange', wakeSync);
+document.addEventListener('visibilitychange', wakeSync);
+$('cam').onchange = e => { store('cardkvm-cam', e.target.value); openCam(e.target.value); };
+$('cam').addEventListener('dblclick', () => { if ($('cam').value === 'pikvm') { store('cardkvm-pitoken', null); store('cardkvm-piip', null); openPi(); } });
+$('res').onchange = e => {
+  const v = e.target.value;
+  if (v.startsWith('pi:')) piParams('&resolution=' + v.slice(3));
+  else { store('cardkvm-res', v); openCam(load('cardkvm-cam')); }
+};
+$('fps').onchange = e => piParams('&desired_fps=' + e.target.value);
+$('speed').oninput = e => { speed = +e.target.value; store('cardkvm-speed', speed); };
+$('aHow').onclick = () => $('setup').classList.toggle('hidden');
+$('bSave').onclick = async () => {
+  const html = (await (await fetch(location.href)).text()).replace("const BAKED_HOST = ''", "const BAKED_HOST = '" + location.hostname + "'");
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  a.download = 'CardKVM-' + location.hostname + '.html'; a.click();
+};
+
+// ---------- typing text ----------
+// character -> [key, shift, altgr]
+const BASE = {};
+'abcdefghijklmnopqrstuvwxyz'.split('').forEach(c => { BASE[c] = ['Key' + c.toUpperCase(), 0, 0]; BASE[c.toUpperCase()] = ['Key' + c.toUpperCase(), 1, 0]; });
+'1234567890'.split('').forEach(c => BASE[c] = ['Digit' + c, 0, 0]);
+Object.assign(BASE, { ' ': ['Space', 0, 0], '\n': ['Enter', 0, 0], '\t': ['Tab', 0, 0] });
+function table(rows) { const t = Object.assign({}, BASE); for (const [code, chars] of rows) { [...chars].forEach((c, i) => { if (c !== ' ') t[c] = [code, i & 1, i >> 1]; }); } return t; }
+// per key: normal, shift, altgr, shift+altgr (space = none)
+const LAYOUTS = {
+  us: table([['Digit1', '1!'], ['Digit2', '2@'], ['Digit3', '3#'], ['Digit4', '4$'], ['Digit5', '5%'], ['Digit6', '6^'], ['Digit7', '7&'], ['Digit8', '8*'], ['Digit9', '9('], ['Digit0', '0)'],
+    ['Minus', '-_'], ['Equal', '=+'], ['BracketLeft', '[{'], ['BracketRight', ']}'], ['Backslash', '\\|'], ['Semicolon', ';:'], ['Quote', '\'"'], ['Backquote', '`~'], ['Comma', ',<'], ['Period', '.>'], ['Slash', '/?']]),
+  it: table([['Backquote', '\\|'], ['Digit1', '1!'], ['Digit2', '2"'], ['Digit3', '3£'], ['Digit4', '4$'], ['Digit5', '5%'], ['Digit6', '6&'], ['Digit7', '7/'], ['Digit8', '8('], ['Digit9', '9)'], ['Digit0', '0='],
+    ['Minus', '\'?'], ['Equal', 'ì^'], ['BracketLeft', 'èé[{'], ['BracketRight', '+*]}'], ['Semicolon', 'òç@'], ['Quote', 'à°#'], ['Backslash', 'ù§'],
+    ['IntlBackslash', '<>'], ['Comma', ',;'], ['Period', '.:'], ['Slash', '-_'], ['KeyE', 'eE€']]),
+};
+// types one character (or \b = backspace) on the PC; false if the chosen layout lacks it
+async function typeChar(c) {
+  if (c === '\b') { key('Backspace', true); await sleep(12); key('Backspace', false); await sleep(12); return true; }
+  const k = LAYOUTS[$('layout').value][c];
+  if (!k) return false;
+  const [code, sh, ag] = k;
+  if (sh) key('ShiftLeft', true);
+  if (ag) key('AltRight', true);
+  key(code, true); await sleep(12);
+  key(code, false);
+  if (ag) key('AltRight', false);
+  if (sh) key('ShiftLeft', false);
+  await sleep(12);
+  return true;
+}
+let typing = false;
+async function typeText(text) {
+  const skipped = new Set();
+  typing = true; $('bType').classList.add('hidden'); $('bStop').classList.remove('hidden');
+  send([3]);
+  const chars = [...text.replace(/\r\n?/g, '\n')];
+  for (let i = 0; i < chars.length && typing && authed; i++) {
+    if (!await typeChar(chars[i])) skipped.add(chars[i]);
+    if (i % 20 === 0) $('typeMsg').textContent = 'Scrivo… ' + Math.round(100 * i / chars.length) + '%';
+  }
+  typing = false; $('bType').classList.remove('hidden'); $('bStop').classList.add('hidden');
+  $('typeMsg').textContent = skipped.size ? 'Done. Characters not available with this layout: ' + [...skipped].join(' ') : 'Done.';
+}
+
+// "Direct" mode: every key goes out at once and the field is cleared, so no old text is left.
+// The field only holds a placeholder character: deleting it = Backspace on the PC (phones too).
+// While a phone keyboard is composing (underlined word) letters are sent by diffing the field
+// before/after; once the word is committed the field is cleared.
+const SENT = ' ';
+const liveQ = []; let liveBusy = false, livePrev = SENT, composing = false;
+async function liveRun() {
+  if (liveBusy) return;
+  liveBusy = true;
+  const skipped = new Set();
+  while (liveQ.length) {
+    const c = liveQ.shift();
+    if (typeof c === 'object') { await combo(c.k); continue; }
+    if (!await typeChar(c)) skipped.add(c);
+  }
+  liveBusy = false;
+  $('typeMsg').textContent = skipped.size ? 'Not available with this layout: ' + [...skipped].join(' ') : '';
+}
+function liveSend(chars) { liveQ.push(...chars); liveRun(); }
+function liveReset() {
+  const l = $('live'); l.value = SENT; livePrev = SENT;
+  try { l.setSelectionRange(1, 1); } catch (e) {}
+}
+function liveDiff() {
+  const now = $('live').value;
+  let i = 0;
+  while (i < livePrev.length && i < now.length && livePrev[i] === now[i]) i++;
+  const del = [...livePrev.slice(i)].length, add = [...now.slice(i)];
+  livePrev = now;
+  const m = mods();
+  if (m.length && !del && add.length === 1) {       // sticky Ctrl/Alt/Win + letter from the phone = shortcut
+    const k = LAYOUTS[$('layout').value][add[0].toLowerCase()];
+    if (k) { liveSend([{ k: [...m, k[0]] }]); clearMods(); return; }
+  }
+  liveSend([...Array(del).fill('\b'), ...add]);
+}
+$('live').addEventListener('input', () => { liveDiff(); if (!composing) liveReset(); });
+$('live').addEventListener('compositionstart', () => { composing = true; });
+$('live').addEventListener('compositionend', () => { composing = false; setTimeout(() => { if (!composing) { liveDiff(); liveReset(); } }, 0); });
+$('live').addEventListener('focus', () => { if (!composing) liveReset(); });
+const LIVE_KEYS = { Enter: 'Enter', Tab: 'Tab', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown',
+  Escape: 'Escape', Delete: 'Delete', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown' };
+$('live').addEventListener('keydown', e => {
+  if (composing || e.isComposing) return;
+  if (LIVE_KEYS[e.key]) { e.preventDefault(); liveSend([{ k: [...mods(), LIVE_KEYS[e.key]] }]); clearMods(); return; }
+  // Ctrl+letter from the computer keyboard goes to the PC as a shortcut (Ctrl+C, Ctrl+Z...); Ctrl+V pastes and types
+  if (e.ctrlKey && !e.altKey && e.code.startsWith('Key') && e.code !== 'KeyV') { e.preventDefault(); liveSend([{ k: ['ControlLeft', e.code] }]); }
+});
+function setTmode(m) {
+  $('tmode').value = m; store('cardkvm-tmode', m);
+  $('live').classList.toggle('hidden', m !== 'live');
+  $('pasteBox').classList.toggle('hidden', m === 'live');
+  $('typeMsg').textContent = '';
+  (m === 'live' ? $('live') : $('txt')).focus();
+}
+$('tmode').onchange = e => setTmode(e.target.value);
+$('bType').onclick = () => {
+  let t = $('txt').value;
+  if ($('enterEnd').checked) t += '\n';
+  if (t) typeText(t);
+};
+$('bStop').onclick = () => { typing = false; };
+$('layout').onchange = e => store('cardkvm-layout', e.target.value);
+if (load('cardkvm-layout')) $('layout').value = load('cardkvm-layout');
+$('tmode').value = load('cardkvm-tmode') || 'live';
+
+// ---------- the Cardputer's network: hotspot or existing WiFi ----------
+let wifi = null, scanList = [], netPick = null, follow = '', followT = 0;
+function onJson(j) {
+  if (j.t === 'wifi') { wifi = j; netRender(); netFollowCheck(); }
+  else if (j.t === 'scan') { scanList = j.list || []; $('netScan').disabled = false; $('netScan').textContent = 'Scan'; netRenderList(); }
+}
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function netMsg(html, cls) { $('netMsg').innerHTML = html || ''; $('netMsg').className = cls || ''; }
+function netRender() {
+  if (!wifi) return;
+  const w = wifi, hs = 'hotspot <b>' + esc(w.ap) + '</b> (' + w.apip + ')';
+  $('netNow').innerHTML = w.mode === 'ap' ? 'Now: ' + hs :
+    w.mode === 'both' ? 'Now: ' + hs + ' and WiFi <b>' + esc(w.ssid) + '</b> (' + esc(w.ip) + ')' :
+    w.mode === 'sta' ? 'Now: WiFi <b>' + esc(w.ssid) + '</b>, address ' + esc(w.ip) : 'WiFi off';
+  $('netJoin').classList.toggle('hidden', w.mode !== 'ap' || ['joining', 'pi', 'ok'].includes(w.st));
+  $('netAp').classList.toggle('hidden', !(w.mode === 'sta' || w.mode === 'both') || ['joining', 'pi', 'ok'].includes(w.st));
+  if (follow) return;   // keep the moving message
+  if (w.st === 'joining') netMsg('Connecting to <b>' + esc(w.ssid) + '</b>… (the hotspot may drop for a moment)');
+  else if (w.st === 'pi') netMsg('Connected to <b>' + esc(w.ssid) + '</b>, address ' + esc(w.ip) + '. Handing the network to the Pi…');
+  else if (w.st === 'fail') netMsg('Not connected: ' + esc(w.msg), 'err');
+  else if (w.msg) netMsg(esc(w.msg), 'err');
+  else netMsg('');
+}
+function netRenderList() {
+  const box = $('netList'); box.innerHTML = '';
+  if (!scanList.length) { box.innerHTML = '<p class="dim">No networks found.</p>'; return; }
+  for (const n of scanList) {
+    const b = document.createElement('button');
+    const bars = n.r > -55 ? '▂▄▆█' : n.r > -67 ? '▂▄▆' : n.r > -78 ? '▂▄' : '▂';
+    b.innerHTML = esc(n.s) + '<span>' + (n.o ? 'open ' : '') + (n.k ? 'saved ' : '') + bars + '</span>';
+    b.onclick = () => {
+      netPick = n; $('netSel').textContent = n.s; $('netForm').classList.remove('hidden');
+      $('netPass').classList.toggle('hidden', !!n.o); $('netPass').value = '';
+      $('netPass').placeholder = n.k ? 'saved password (leave empty)' : 'Password';
+      if (!n.o) $('netPass').focus();
+    };
+    box.appendChild(b);
+  }
+}
+$('bNet').onclick = () => { $('netPanel').classList.remove('hidden'); if (link) link.text('WIFI?'); netRender(); };
+$('netClose').onclick = () => $('netPanel').classList.add('hidden');
+$('netScan').onclick = () => { $('netScan').disabled = true; $('netScan').textContent = 'Cerco…'; link.text('WIFI-SCAN'); };
+$('netGo').onclick = () => {
+  if (!netPick) return;
+  const pw = netPick.o ? '' : $('netPass').value;
+  if (pw && pw.length < 8) { netMsg('A WiFi password has at least 8 characters', 'err'); return; }
+  $('netForm').classList.add('hidden');
+  link.text('WIFI-JOIN\n' + netPick.s + '\n' + pw);
+};
+$('netPass').addEventListener('keydown', e => { if (e.key === 'Enter') $('netGo').click(); e.stopPropagation(); });
+$('netAp').onclick = () => {
+  link.text('WIFI-AP');
+  netFollow(wifi ? wifi.apip : '192.168.4.1', 'to the hotspot <b>' + esc(wifi ? wifi.ap : 'CardKVM') + '</b> (password on the Cardputer: Menu → Network)');
+};
+// the Cardputer has a new address: wait until it is reachable from here, then move
+function netFollowCheck() {
+  const w = wifi;
+  if ((w.st === 'ok' || w.st === 'pi') && w.ip && w.ip !== host) netFollow(w.ip, 'to the network <b>' + esc(w.ssid) + '</b>');
+}
+function netFollow(ip, where) {
+  if (follow === ip) return;
+  follow = ip;
+  $('netPanel').classList.remove('hidden');
+  const url = 'http://' + ip + '/';
+  netMsg('The Cardputer moves to <a href="' + url + '">' + url + '</a>. Connect this device ' + where +
+         ': the page moves by itself as soon as it can reach it.<br><span class="dim">Waiting…</span>', 'ok');
+  clearTimeout(followT);
+  const t0 = Date.now();
+  const tryIt = async () => {
+    if (follow !== ip) return;
+    try {
+      const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 1800);
+      const r = await fetch(url + 'id', { cache: 'no-store', signal: ctl.signal });
+      clearTimeout(tm);
+      const j = await r.json();
+      if (j.cardkvm) { netGo(ip); return; }
+    } catch (e) {}
+    if (Date.now() - t0 < 10 * 60000) followT = setTimeout(tryIt, 1500);
+  };
+  followT = setTimeout(tryIt, 1000);
+}
+function netGo(ip) {
+  follow = '';
+  if (isFile) {   // downloaded page: keep it (needed for the dongle), only the address changes
+    host = ip; store('cardkvm-host', ip); store('cardkvm-host-moved', '1');
+    $('netPanel').classList.add('hidden'); netMsg('');
+    if (ws) ws.close(); else connect();
+    return;
+  }
+  location.href = 'http://' + ip + '/#pin=' + encodeURIComponent(pin);
+}
+
+// ---------- the Pi's terminal ----------
+$('bTerm').onclick = () => {
+  const url = 'http://' + piIp + ':' + piPort + '/term?t=' + encodeURIComponent(piTok);
+  $('termFrame').src = url; $('termTab').href = url;
+  $('termPanel').classList.remove('hidden');
+};
+$('termClose').onclick = () => { $('termPanel').classList.add('hidden'); $('termFrame').src = 'about:blank'; };
+
+// ---------- start ----------
+// arriving from a network change: the PIN travels in the address (after #, never sent to the server) and is removed right away
+{ const hp = /^#pin=(\d{6})$/.exec(location.hash); if (hp) { pin = hp[1]; store('cardkvm-pin', pin); history.replaceState(null, '', location.pathname); } }
+$('pin').addEventListener('input', e => {
+  const v = e.target.value.replace(/\D/g, ''); e.target.value = v;
+  if (v.length === 6) { pin = v; if (link) link.text('PIN:' + pin); if (!link) connect(); }
+});
+$('host').addEventListener('change', e => { host = e.target.value.trim(); store('cardkvm-host', host); $('host').classList.add('hidden'); connect(); });
+$('orig').textContent = 'http://' + location.host;
+$('speed').value = speed;
+if (load('cardkvm-res')) $('res').value = load('cardkvm-res');
+setMode(absMode, true);
+showLogin();
+connect();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

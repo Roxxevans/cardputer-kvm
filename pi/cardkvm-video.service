@@ -1,0 +1,12 @@
+[Unit]
+Description=CardKVM: PiKVM video, preview and terminal for the Cardputer (port 8099)
+After=kvmd.service
+
+[Service]
+EnvironmentFile=/etc/kvmd/cardkvm-video.env
+ExecStart=/usr/bin/python3 /usr/local/bin/cardkvm-video
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

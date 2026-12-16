@@ -1,0 +1,8 @@
+firmware/.pio/
+firmware/src/webpage.h
+firmware/tests/shim
+firmware/tests/web_test
+firmware/tests/smooth_test
+__pycache__/
+*.pyc
+.DS_Store

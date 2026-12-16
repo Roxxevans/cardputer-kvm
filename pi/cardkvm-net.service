@@ -1,0 +1,19 @@
+[Unit]
+Description=CardKVM over WiFi: virtual serial /dev/kvmd-hid-net linked to the Cardputer
+After=network-online.target
+Wants=network-online.target
+Before=kvmd.service
+
+[Service]
+EnvironmentFile=/etc/kvmd/cardkvm-net.env
+EnvironmentFile=-/etc/kvmd/cardkvm-video.env
+# WiFi power saving off: on the Pi 3 it adds hundreds of ms of delay (video and mouse).
+# Redone at every bridge restart; skipped if the iw command is missing.
+ExecStartPre=-/usr/bin/env iw dev wlan0 set power_save off
+# If the Cardputer does not answer the bridge exits and systemd retries after 2 seconds.
+ExecStart=/usr/bin/python3 /usr/local/bin/cardkvm-net
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
