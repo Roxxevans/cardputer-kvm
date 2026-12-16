@@ -1,0 +1,59 @@
+# Builds the firmware and the Pi package, and publishes a GitHub Release when the version in
+# firmware/src/main.cpp (CARDKVM_VERSION) has no release yet. Notes come from CHANGELOG.md.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: ["firmware/**", "pi/**", "CHANGELOG.md", ".github/workflows/release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^#define CARDKVM_VERSION "\(.*\)"/\1/p' firmware/src/main.cpp)
+          test -n "$v"
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/setup-python@v5
+        if: steps.ver.outputs.exists != '1'
+        with:
+          python-version: "3.11"
+
+      - name: Build firmware
+        if: steps.ver.outputs.exists != '1'
+        run: |
+          pip install platformio==6.2.0
+          cd firmware && pio run
+
+      - name: Package and publish
+        if: steps.ver.outputs.exists != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.ver.outputs.v }}
+        run: |
+          cp firmware/.pio/build/cardputer/Cardputer-KVM-launcher.bin "Cardputer-KVM-$V.bin"
+          mkdir Cardputer-KVM-Pi3 && cp -r pi/* Cardputer-KVM-Pi3/ && rm -rf Cardputer-KVM-Pi3/tests
+          chmod +x Cardputer-KVM-Pi3/install.sh Cardputer-KVM-Pi3/cardkvm-*
+          zip -qr "Cardputer-KVM-Pi3-$V.zip" Cardputer-KVM-Pi3
+          awk -v v="$V" '/^## /{if (p) exit; if (index($0, "## " v " ") == 1) {p = 1; next}} p' CHANGELOG.md > notes.md
+          cat >> notes.md <<NOTES
+
+          **Downloads**
+          - \`Cardputer-KVM-$V.bin\`: image for the Cardputer ADV (Launcher, or flash at 0x0).
+          - \`Cardputer-KVM-Pi3-$V.zip\`: package for PiKVM on a Pi without OTG (see the README).
+          NOTES
+          gh release create "v$V" --target "$GITHUB_SHA" --title "Cardputer-KVM $V" --notes-file notes.md \
+            "Cardputer-KVM-$V.bin" "Cardputer-KVM-Pi3-$V.zip"

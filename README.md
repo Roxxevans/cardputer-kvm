@@ -2,6 +2,8 @@
 
 Turn an **M5Stack Cardputer ADV** into a pocket KVM: keyboard and mouse of a PC, BIOS included.
 
+**[Website](https://roxxevans.github.io/cardputer-kvm/) · [Downloads](https://github.com/Roxxevans/cardputer-kvm/releases/latest)**
+
 - **On its own:** plug the Cardputer into the PC to rescue and an HDMI-USB dongle into your laptop, open the Cardputer's web page and you have video, keyboard and mouse. No Raspberry Pi, no network other than the Cardputer's own hotspot.
 - **With an old Raspberry Pi (2/3):** it becomes a wireless PiKVM. The Cardputer replaces PiKVM's wired *Pico HID*, so the Pi can sit anywhere in WiFi range, and you get a preview of the PC screen on the Cardputer itself.
 

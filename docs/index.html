@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cardputer-KVM – pocket KVM for the M5Stack Cardputer ADV</title>
+<meta name="description" content="Open-source firmware that turns the M5Stack Cardputer ADV into a pocket KVM: USB keyboard and mouse for another PC (BIOS included), a web page with video from an HDMI-USB dongle, and a wireless PiKVM with an old Raspberry Pi 2/3.">
+<meta name="keywords" content="Cardputer, Cardputer ADV, M5Stack, KVM, PiKVM, ESP32-S3, USB HID, Raspberry Pi, homelab, BIOS">
+<meta property="og:title" content="Cardputer-KVM">
+<meta property="og:description" content="Turn an M5Stack Cardputer ADV into a pocket KVM: keyboard and mouse of a PC, BIOS included.">
+<meta property="og:image" content="https://roxxevans.github.io/cardputer-kvm/img/hardware-open.jpg">
+<link rel="canonical" href="https://roxxevans.github.io/cardputer-kvm/">
+<style>
+  :root { --bg: #111317; --card: #1a1d23; --text: #e6e6e6; --dim: #a3a9b4; --accent: #f0a03c; --link: #78aaf0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 920px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { color: var(--accent); font-size: 2.6em; margin: 0 0 4px; }
+  h2 { margin-top: 2em; border-bottom: 1px solid #2a2e36; padding-bottom: 6px; }
+  .lead { font-size: 1.2em; color: var(--dim); margin-top: 0; }
+  a { color: var(--link); }
+  .btns { display: flex; gap: 12px; flex-wrap: wrap; margin: 20px 0; }
+  .btn { display: inline-block; padding: 10px 18px; border-radius: 8px; background: var(--accent); color: #111; font-weight: 600; text-decoration: none; }
+  .btn.alt { background: var(--card); color: var(--text); border: 1px solid #333842; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border-radius: 10px; padding: 16px 18px; }
+  .card h3 { margin: 0 0 6px; color: var(--accent); font-size: 1.05em; }
+  .shots { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; align-items: start; }
+  .photos { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  img { width: 100%; border-radius: 8px; display: block; }
+  .cap { color: var(--dim); font-size: .9em; margin-top: 6px; }
+  code { background: #23272f; padding: 2px 6px; border-radius: 4px; font-size: .92em; }
+  ol li, ul li { margin: 4px 0; }
+  footer { margin-top: 48px; color: var(--dim); font-size: .9em; }
+  @media (max-width: 640px) { .shots, .photos { grid-template-columns: 1fr; } h1 { font-size: 2em; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Cardputer-KVM</h1>
+  <p class="lead">Turn an M5Stack Cardputer ADV into a pocket KVM: keyboard and mouse of a PC, BIOS included.</p>
+  <div class="btns">
+    <a class="btn" href="https://github.com/Roxxevans/cardputer-kvm/releases/latest">Download</a>
+    <a class="btn alt" href="https://github.com/Roxxevans/cardputer-kvm">Source and guide on GitHub</a>
+  </div>
+
+  <div class="photos">
+    <figure style="margin:0"><img src="img/hardware-open.jpg" alt="Cardputer ADV and a Raspberry Pi 3 linked by the Grove cable"></figure>
+    <figure style="margin:0"><img src="img/hardware-stacked.jpg" alt="Single-cable build: the Cardputer on top of the Pi 3"></figure>
+  </div>
+  <p class="cap">Single-cable build: the Pi 3 with the HDMI-USB dongle is powered from the Cardputer's Grove port. The case is temporary, a proper enclosure is on the way.</p>
+
+  <h2>Two ways to use it</h2>
+  <div class="grid">
+    <div class="card"><h3>On its own</h3>Plug the Cardputer into the PC to rescue and an HDMI-USB dongle into your laptop. Open the Cardputer's web page (its own hotspot, PIN on the screen): video, keyboard and mouse. No Raspberry Pi, no router.</div>
+    <div class="card"><h3>With an old Raspberry Pi 2/3</h3>A wireless PiKVM: the Cardputer replaces PiKVM's wired Pico HID, so the Pi can sit anywhere in WiFi range, and the Cardputer shows a live preview of the PC screen with a magnifier that follows the mouse pointer.</div>
+  </div>
+
+  <h2>Features</h2>
+  <ul>
+    <li>USB boot keyboard (works in the BIOS), absolute and relative mouse; optional Bluetooth LE output.</li>
+    <li>Web page: video from a dongle or from PiKVM, phone touchpad, text typing (US and Italian layouts), F1–F24, zoom, Pi terminal, network panel, battery level.</li>
+    <li>PiKVM "serial HID" over WiFi, compatible with the official Pico HID protocol.</li>
+    <li>Own hotspot with DHCP and reservations; join an existing WiFi on demand.</li>
+    <li>Screen dimming, lower CPU clock with the screen off, clean Pi shutdown when the battery runs out.</li>
+  </ul>
+
+  <div class="shots">
+    <figure style="margin:0"><img src="img/web-desktop.png" alt="Web page on a computer with the PiKVM video"></figure>
+    <figure style="margin:0"><img src="img/web-phone.png" alt="Web page on a phone in touchpad mode"></figure>
+  </div>
+
+  <h2>Install</h2>
+  <ol>
+    <li>Download <code>Cardputer-KVM-x.y.z.bin</code> from the <a href="https://github.com/Roxxevans/cardputer-kvm/releases/latest">latest release</a> and install it with <a href="https://github.com/bmorcelli/Launcher">Launcher</a> (or flash it at offset <code>0x0</code>).</li>
+    <li>Plug the Cardputer into the target PC with USB-C, connect to its <code>CardKVM-XXXX</code> hotspot and open <code>http://192.168.4.1</code>.</li>
+    <li>Optional, for PiKVM: copy the Pi package to the Pi and run <code>./install.sh 192.168.4.1 &lt;hotspot&gt; &lt;password&gt;</code>.</li>
+  </ol>
+  <p>Requires an ESP32-S3 with native USB; tested on the Cardputer ADV. Full guide in the <a href="https://github.com/Roxxevans/cardputer-kvm#readme">README</a>.</p>
+
+  <footer>Cardputer-KVM is free software under the GNU GPL v3.0 · by roxxevans · Not affiliated with M5Stack or PiKVM.</footer>
+</main>
+</body>
+</html>
